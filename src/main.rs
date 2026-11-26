@@ -30,6 +30,7 @@ struct Writer {
     epoch: u64,
     current: Option<u64>,
     seen: HashSet<u64>,
+    expired_epoch: Option<u64>,
 }
 
 impl Writer {
@@ -40,12 +41,17 @@ impl Writer {
             epoch: 0,
             current: None,
             seen: HashSet::new(),
+            expired_epoch: None,
         }
     }
 
     fn observe(&mut self, id: u64) -> Result<(), Status> {
         if self.current == Some(id) {
-            return Ok(());
+            return if self.expired_epoch == Some(self.epoch) {
+                Err(Status::EpochExpired)
+            } else {
+                Ok(())
+            };
         }
         if self.seen.contains(&id) {
             return Err(Status::OldMatch);
@@ -53,10 +59,18 @@ impl Writer {
         self.epoch = next_counter(self.epoch)?;
         self.seen.insert(id);
         self.current = Some(id);
+        self.expired_epoch = None;
         Ok(())
     }
 
+    fn expire_current(&mut self) {
+        self.expired_epoch = Some(self.epoch);
+    }
+
     fn packet(&mut self, observation: Observation) -> Result<Payload, Status> {
+        if self.expired_epoch == Some(self.epoch) {
+            return Err(Status::EpochExpired);
+        }
         if self.current.is_none() {
             return Err(Status::Unreadable);
         }
@@ -86,6 +100,7 @@ enum Status {
     Excluded,
     Unreadable,
     AssetsUnavailable,
+    EpochExpired,
     OldMatch,
     CounterExhausted,
     InvalidBody,
@@ -101,6 +116,7 @@ impl Status {
             Status::Sending
             | Status::InvalidBody
             | Status::BodyTooLarge
+            | Status::EpochExpired
             | Status::OldMatch
             | Status::CounterExhausted => 1,
             Status::Rejected(_) | Status::Unreachable | Status::Blocked(_) => 3,
@@ -127,6 +143,7 @@ impl Status {
             Status::AssetsUnavailable => "Die lokalen Deadlock-Spieldaten konnten nicht gelesen werden. Es wird nichts gesendet. Prüfe die Spielinstallation und die Collector-Version.".to_owned(),
             Status::InvalidBody => "Die Live-Daten konnten nicht als JSON erstellt werden. Es wird nichts gesendet.".to_owned(),
             Status::BodyTooLarge => format!("Die Live-Daten überschreiten die zulässige Größe von {} Bytes. Es wird nichts gesendet.", limits::BODY_BYTES),
+            Status::EpochExpired => "Die Übertragung dieses Matches ist abgelaufen. Der Collector wartet mit demselben Schlüssel auf das nächste Match.".to_owned(),
             Status::OldMatch => "Ein früher erkanntes Match wurde erneut erkannt. Es wird nichts gesendet.".to_owned(),
             Status::CounterExhausted => "Der Übertragungszähler ist ausgeschöpft. Erstelle einen neuen Verbindungsschlüssel und starte den Collector neu.".to_owned(),
             Status::Sending => "Der Server hat Live-Daten bestätigt. Die Anzeige kann bei unveränderten Spieldaten trotzdem ausblenden.".to_owned(),
@@ -396,7 +413,22 @@ fn upload(
         .send();
     match sent {
         Ok(response) => {
-            let status = outcome(Some(response.status().as_u16()))?;
+            let status = if response.status().as_u16() == 409
+                && response
+                    .headers()
+                    .get_all("live-match-conflict")
+                    .iter()
+                    .count()
+                    == 1
+                && response
+                    .headers()
+                    .get("live-match-conflict")
+                    .is_some_and(|value| value.as_bytes() == b"epoch-expired")
+            {
+                Status::EpochExpired
+            } else {
+                outcome(Some(response.status().as_u16()))?
+            };
             let delay = response
                 .headers()
                 .get(reqwest::header::RETRY_AFTER)
@@ -472,6 +504,10 @@ fn run() {
         let (status, hint) = match read(&mut supervisor, &mut blocked, &mut assets, &mut writer) {
             Ok(observation) => match writer.packet(observation) {
                 Ok(data) => match upload(&client, ENDPOINT, &token, &data) {
+                    Ok((Status::EpochExpired, hint)) => {
+                        writer.expire_current();
+                        (Status::EpochExpired, hint)
+                    }
                     Ok(result) => result,
                     Err(fatal) => leave(fatal.message(), 1),
                 },
@@ -550,86 +586,74 @@ mod tests {
     }
 
     #[test]
-    fn v3_minimal_payload_matches_independent_vectors_and_excludes_private_fields() {
-        let vectors: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/live-match-api-v3-vectors.json"
-        ))
-        .unwrap();
-        let schema: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/live-match-api-v3.schema.json"
-        ))
-        .unwrap();
-        assert_eq!(vectors["api_version"], 3);
-        assert_eq!(vectors["schema_version"], limits::SCHEMA_VERSION);
-        assert_eq!(vectors["max_body_bytes"], limits::BODY_BYTES);
-        assert!(ENDPOINT.ends_with(vectors["upload_path"].as_str().unwrap()));
-        assert_eq!(schema["additionalProperties"], false);
+    fn v3_extended_payload_preserves_game_values_and_excludes_private_fields() {
         let mut writer = Writer::new();
         writer.id = uuid::Uuid::parse_str("123e4567-e89b-42d3-a456-426614174000").unwrap();
         let mut s = snapshot();
-        let expected = &vectors["cases"][0]["body"];
-        assert_eq!(&packet(&s, &mut writer), expected);
+        let first = packet(&s, &mut writer);
+        assert_eq!(first["schema_version"], 3);
+        assert_eq!(first["hero"], "Infernus");
+        assert_eq!(first["game_seconds"], 42);
+        assert_eq!(first["game_mode"], "normal");
+        for key in ["kills", "deaths", "assists", "team_souls", "enemy_souls"] {
+            assert!(first[key].is_null());
+        }
         s.match_id = Some(987654321);
         s.players[0].kills = Some(990);
         s.players[0].deaths = Some(991);
         s.players[0].assists = Some(992);
         s.players[0].net_worth = Some(999_999);
         s.players[0].items = Some(vec![123456789]);
+        s.players[0].hero_damage = Some(1234);
         s.players[1].hero_id = Some(HeroId(2));
         s.players[1].slot = Some(7);
         s.players[1].level = Some(42);
         s.players[1].is_alive = Some(true);
         s.players[1].net_worth = Some(888_888);
+        s.players[1].hero_damage = Some(123456789);
+        s.players[1].items = Some(vec![987654321]);
         s.paused = Some(false);
         s.timers.midboss = Some(timer(TimerSource::Game, false, 90.0));
         let body = packet(&s, &mut writer);
-        let mut expected = vectors["cases"][1]["body"].clone();
-        expected["sequence"] = json!(2);
-        expected["match_epoch"] = json!(2);
-        assert_eq!(body, expected);
-        let allowed = schema["properties"].as_object().unwrap();
-        assert!(body
-            .as_object()
-            .unwrap()
-            .keys()
-            .all(|key| allowed.contains_key(key)));
+        assert_eq!(body["sequence"], 2);
+        assert_eq!(body["match_epoch"], 2);
+        assert_eq!(body["kills"], 990);
+        assert_eq!(body["deaths"], 991);
+        assert_eq!(body["assists"], 992);
+        assert_eq!(body["team_souls"], 999999);
+        assert_eq!(body["enemy_souls"], 888888);
+        assert_eq!(body["details"]["schema_version"], 1);
+        assert_eq!(body["details"]["own_loadout"]["items"], json!([123456789]));
+        assert_eq!(body["details"]["scoreboard"][0]["hero_damage"], 1234);
+        assert_eq!(body["details"]["scoreboard"][1]["hero_id"], 2);
+        assert_eq!(body["details"]["scoreboard"][1]["level"], 42);
+        assert!(body["details"]["scoreboard"][1]["hero_damage"].is_null());
+        assert_eq!(
+            body["details"]["objectives"]["midboss"]["next_spawn_in_seconds"],
+            90
+        );
         let serialized = body.to_string();
         for key in [
             "match_id",
-            "kills",
-            "deaths",
-            "assists",
-            "team_souls",
-            "enemy_souls",
-            "game_mode",
-            "details",
-            "scoreboard",
-            "slot",
-            "hero_id",
-            "level",
-            "alive",
-            "teams",
-            "own_loadout",
-            "items",
-            "structures",
-            "objectives",
-            "capabilities",
             "raw_update_tick",
             "steam_id",
+            "name",
+            "position",
+            "controller",
+            "pawn",
             "received_at",
+            "ultimate_cooldown",
         ] {
             assert!(
                 !serialized.contains(&format!("\"{key}\"")),
                 "unexpected {key}"
             );
         }
-        for value in ["987654321", "123456789", "999999", "888888"] {
-            assert!(!serialized.contains(value));
-        }
+        assert!(!serialized.contains("987654321"));
     }
 
     #[test]
-    fn all_shared_vectors_match_independent_contract_checks() {
+    fn historical_schema2_vectors_match_independent_contract_checks() {
         let vectors: Value = serde_json::from_str(include_str!(
             "../tests/fixtures/live-match-api-v3-vectors.json"
         ))
@@ -723,6 +747,186 @@ mod tests {
             return 400;
         }
         204
+    }
+
+    #[test]
+    fn expired_epoch_waits_for_genuine_new_match_without_rotation() {
+        let mut writer = Writer::new();
+        let mut s = snapshot();
+        let first = packet(&s, &mut writer);
+        writer.expire_current();
+        assert_eq!(
+            prepare(Some(&s), &local_assets::synthetic_catalog(), &mut writer),
+            Err(Status::EpochExpired)
+        );
+        s.clock.now = Some(99.0);
+        assert_eq!(
+            prepare(Some(&s), &local_assets::synthetic_catalog(), &mut writer),
+            Err(Status::EpochExpired)
+        );
+        assert_eq!(writer.sequence, 1);
+        s.match_id = Some(456);
+        let next = packet(&s, &mut writer);
+        assert_eq!(next["writer_id"], first["writer_id"]);
+        assert_eq!(next["sequence"], 2);
+        assert_eq!(next["match_epoch"], 2);
+        s.match_id = Some(123);
+        assert_eq!(
+            prepare(Some(&s), &local_assets::synthetic_catalog(), &mut writer),
+            Err(Status::OldMatch)
+        );
+    }
+
+    #[test]
+    fn expanded_maximum_payload_and_unknown_team_values() {
+        use deadlock_reader::snapshot::{
+            AbilityUpgrade, Objective, ObjectiveKind, StructureState, TeamStats,
+        };
+        let mut s = snapshot();
+        s.expected_player_count = Some(12);
+        let base = s.players[1].clone();
+        while s.players.len() < 12 {
+            s.players.push(base.clone());
+        }
+        for (i, row) in s.players.iter_mut().enumerate() {
+            row.team = Some(if i < 6 { Team::AMBER } else { Team::SAPPHIRE });
+            row.slot = Some((i + 1) as u32);
+            row.hero_id = Some(HeroId(if i == 0 { 1 } else { u32::MAX }));
+            row.level = Some(limits::LEVEL);
+            row.net_worth = Some(limits::SOULS / 6);
+            row.kills = Some(limits::SUMMARY_SCORE);
+            row.deaths = Some(limits::SUMMARY_SCORE);
+            row.assists = Some(limits::SUMMARY_SCORE);
+            row.last_hits = Some(limits::STAT);
+            row.denies = Some(limits::STAT);
+            row.hero_damage = Some(limits::STAT);
+            row.objective_damage = Some(limits::STAT);
+            row.healing = Some(limits::STAT);
+            row.is_alive = Some(true);
+        }
+        let local = &mut s.players[0];
+        local.items = Some(vec![u32::MAX; limits::ITEMS]);
+        local.ability_upgrades = Some(vec![
+            AbilityUpgrade {
+                item_id: u32::MAX,
+                raw: 0,
+                unlocked: true,
+                points: limits::ABILITY_POINTS
+            };
+            limits::ABILITY_UPGRADES
+        ]);
+        local.health = Some(1_000_000);
+        local.max_health = Some(1_000_000);
+        local.ability_points = Some(limits::STAT);
+        local.creep_souls = Some(limits::STAT);
+        local.secured_souls = Some(limits::STAT);
+        local.denied_souls = Some(limits::STAT);
+        local.neutral_souls = Some(limits::STAT);
+        local.farm_baseline = Some(limits::STAT);
+        local.kill_streak = Some(limits::STAT);
+        s.teams = [Team::AMBER, Team::SAPPHIRE]
+            .into_iter()
+            .map(|team| TeamStats {
+                team,
+                players: 6,
+                complete: true,
+                structures_known: true,
+                structures_alive: 128,
+                souls: limits::SOULS,
+                ability_points: limits::STAT,
+                kills: 6000,
+                deaths: 6000,
+                assists: 6000,
+                last_hits: limits::STAT,
+                denies: limits::STAT,
+                hero_damage: limits::STAT,
+                objective_damage: limits::STAT,
+                healing: limits::STAT,
+                rejuvenators: Some(1000),
+                score: None,
+            })
+            .collect();
+        s.objectives = (0..limits::STRUCTURE_ROWS)
+            .map(|_| Objective {
+                kind: ObjectiveKind::Guardian,
+                team: Some(Team::AMBER),
+                lane: Some(8),
+                state: StructureState::Standing,
+                team_name: None,
+                class: String::new(),
+                address: 0,
+                health: None,
+                max_health: None,
+            })
+            .collect();
+        s.timers.midboss = Some(timer(TimerSource::Game, false, 7200.0));
+        s.timers.urn = Some(timer(TimerSource::Game, false, 7200.0));
+        s.timers.rift = Some(timer(TimerSource::Game, false, 7200.0));
+        s.timers.bridge_buffs = Some(timer(TimerSource::Schedule, false, 7200.0));
+        let mut writer = Writer::new();
+        writer.id = uuid::Uuid::parse_str("123e4567-e89b-42d3-a456-426614174000").unwrap();
+        let data = next_test_payload(&mut writer, &s);
+        let bytes = encode_body(&data).unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!(
+            "http://{}/twitch/api/v3/live-match",
+            listener.local_addr().unwrap()
+        );
+        let expected = bytes.clone();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let actual = read_mock_post(&mut stream);
+            assert_eq!(actual, expected);
+            if std::env::var_os("COLLECTOR_TEST_EMIT_SYNTHETIC").is_some() {
+                println!(
+                    "COLLECTOR_SYNTHETIC_BODY={}",
+                    String::from_utf8(actual).unwrap()
+                );
+            }
+            write!(
+                stream,
+                "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+        });
+        let client = client_builder().no_proxy().build().unwrap();
+        assert_eq!(
+            upload(&client, &endpoint, "synthetic-test-only", &data),
+            Ok((Status::Sending, None))
+        );
+        server.join().unwrap();
+        assert_eq!(body["details"]["scoreboard"].as_array().unwrap().len(), 12);
+        assert_eq!(body["details"]["teams"].as_array().unwrap().len(), 2);
+        assert_eq!(body["details"]["structures"].as_array().unwrap().len(), 48);
+        assert_eq!(
+            body["details"]["own_loadout"]["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            64
+        );
+        assert_eq!(
+            body["details"]["own_loadout"]["ability_upgrades"]
+                .as_array()
+                .unwrap()
+                .len(),
+            16
+        );
+        assert_eq!(
+            body["details"]["objectives"]["bridge_buffs"]["estimated_spawn_in_seconds"],
+            7200
+        );
+        let size = bytes.len();
+        eprintln!("Extended synthetic maximal shape: {size} bytes");
+        assert!(size < limits::BODY_BYTES);
+        s.players[1].net_worth = None;
+        s.teams[0].complete = false;
+        let partial = packet(&s, &mut writer);
+        assert!(partial["team_souls"].is_null());
+        assert!(partial["details"]["teams"][0]["souls"].is_null());
+        assert!(partial["details"]["teams"][0]["hero_damage"].is_null());
+        assert_eq!(partial["details"]["teams"][0]["kills"], 6000);
     }
 
     #[test]
@@ -1146,6 +1350,51 @@ mod tests {
             upload(&client, &endpoint, "synthetic-test-only", &fresh),
             Ok((Status::Unreachable, None))
         );
+    }
+
+    #[test]
+    fn only_exact_epoch_expired_conflict_header_allows_waiting_for_next_match() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!(
+            "http://{}/twitch/api/v3/live-match",
+            listener.local_addr().unwrap()
+        );
+        let server = thread::spawn(move || {
+            for headers in [
+                "Live-Match-Conflict: epoch-expired\r\n",
+                "",
+                "Live-Match-Conflict: writer-conflict\r\n",
+                "Live-Match-Conflict: epoch-expired\r\nLive-Match-Conflict: writer-conflict\r\n",
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _body = read_mock_post(&mut stream);
+                write!(stream, "HTTP/1.1 409 Conflict\r\n{headers}Content-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            }
+        });
+        let client = client_builder().no_proxy().build().unwrap();
+        let mut writer = Writer::new();
+        let s = snapshot();
+        assert_eq!(
+            upload(
+                &client,
+                &endpoint,
+                "synthetic-test-only",
+                &next_test_payload(&mut writer, &s)
+            ),
+            Ok((Status::EpochExpired, None))
+        );
+        for _ in 0..3 {
+            assert_eq!(
+                upload(
+                    &client,
+                    &endpoint,
+                    "synthetic-test-only",
+                    &next_test_payload(&mut writer, &s)
+                ),
+                Err(FatalUpload::Conflict)
+            );
+        }
+        server.join().unwrap();
     }
 
     #[test]
