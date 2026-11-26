@@ -6,15 +6,18 @@ use serde_json::{json, Value};
 const VECTORS: &str = include_str!("../docs/contract/live-match-api-v3-vectors.json");
 const SCHEMA: &str = include_str!("../docs/contract/live-match-api-v3.schema.json");
 
-fn minimal() -> Value {
-    json!({
-        "schema_version": 2,
-        "writer_id": "123e4567-e89b-42d3-a456-426614174000",
-        "sequence": 1,
-        "match_epoch": 1,
-        "hero": "Infernus",
-        "game_seconds": 60
-    })
+fn vectors() -> Value {
+    serde_json::from_str(VECTORS).unwrap()
+}
+
+fn fixture(name: &str) -> Value {
+    vectors()["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == name)
+        .unwrap()["body"]
+        .clone()
 }
 
 fn status(value: &Value) -> u16 {
@@ -23,13 +26,13 @@ fn status(value: &Value) -> u16 {
 
 #[test]
 fn agreed_vectors_match_independent_body_oracle() {
-    let vectors: Value = serde_json::from_str(VECTORS).unwrap();
+    let vectors = vectors();
     assert_eq!(vectors["api_version"], 3);
-    assert_eq!(vectors["schema_version"], 2);
+    assert_eq!(vectors["schema_version"], 3);
     assert_eq!(vectors["upload_path"], "/twitch/api/v3/live-match");
-    assert_eq!(vectors["max_body_bytes"], 2048);
+    assert_eq!(vectors["max_body_bytes"], 32768);
     let cases = vectors["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 22);
+    assert_eq!(cases.len(), 39);
     for case in cases {
         assert_eq!(
             status(&case["body"]),
@@ -41,30 +44,97 @@ fn agreed_vectors_match_independent_body_oracle() {
 }
 
 #[test]
-fn documented_schema_is_closed_and_versioned() {
-    let schema: Value = serde_json::from_str(SCHEMA).unwrap();
-    assert_eq!(schema["properties"]["schema_version"]["const"], 2);
-    assert_eq!(schema["additionalProperties"], false);
-    assert_eq!(
-        schema["properties"]["midboss"]["anyOf"][1]["additionalProperties"],
-        false
-    );
-    let fields = schema["properties"].as_object().unwrap();
-    assert_eq!(fields.len(), 8);
-    for key in minimal().as_object().unwrap().keys() {
-        assert!(fields.contains_key(key));
+fn captured_synthetic_client_bytes_pass_the_independent_oracle() {
+    let bytes = include_bytes!("fixtures/client-schema3-synthetic.json");
+    assert_eq!(bytes.len(), 9112);
+    assert_eq!(contract::body_status(bytes), 204);
+    let value: Value = serde_json::from_slice(bytes).unwrap();
+    for field in [
+        "kills",
+        "deaths",
+        "assists",
+        "team_souls",
+        "enemy_souls",
+        "game_mode",
+        "midboss",
+    ] {
+        assert!(value.get(field).is_some(), "{field}");
     }
-    assert_eq!(schema["required"].as_array().unwrap().len(), 6);
+    for section in [
+        "scoreboard",
+        "teams",
+        "own_loadout",
+        "structures",
+        "objectives",
+    ] {
+        assert!(value["details"].get(section).is_some(), "{section}");
+    }
 }
 
 #[test]
-fn bytes_include_unicode_escaping_and_whitespace() {
-    let mut value = minimal();
+fn full_fixture_exercises_original_functional_sections() {
+    let value = fixture("full-original-fields");
+    assert_eq!(status(&value), 204);
+    assert_eq!(value["kills"], 2);
+    assert_eq!(value["deaths"], 3);
+    assert_eq!(value["assists"], 4);
+    assert_eq!(value["team_souls"], 100000);
+    assert_eq!(value["enemy_souls"], 95000);
+    assert_eq!(value["game_mode"], "normal");
+    assert_eq!(value["details"]["scoreboard"].as_array().unwrap().len(), 12);
+    assert_eq!(value["details"]["teams"].as_array().unwrap().len(), 2);
+    assert_eq!(value["details"]["own_loadout"]["items"], json!([123, 456]));
+    assert_eq!(
+        value["details"]["own_loadout"]["ability_upgrades"][0]["points"],
+        2
+    );
+    assert_eq!(value["details"]["structures"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        value["details"]["objectives"]["rift"]["next_spawn_in_seconds"],
+        30
+    );
+    assert_eq!(
+        value["details"]["objectives"]["bridge_buffs"]["estimated_spawn_in_seconds"],
+        120
+    );
+    assert_eq!(
+        value["details"]["objectives"]["urn"]["present"],
+        Value::Null
+    );
+    let bytes = serde_json::to_vec(&value).unwrap();
+    assert_eq!(bytes.len(), 4412);
+    let maximal = fixture("maximal-shape");
+    let max_bytes = serde_json::to_vec(&maximal).unwrap();
+    assert_eq!(max_bytes.len(), 10084);
+    assert_eq!(contract::body_status(&max_bytes), 204);
+    assert_eq!(
+        maximal["details"]["structures"].as_array().unwrap().len(),
+        48
+    );
+    assert_eq!(
+        maximal["details"]["own_loadout"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        64
+    );
+    assert_eq!(
+        maximal["details"]["own_loadout"]["ability_upgrades"]
+            .as_array()
+            .unwrap()
+            .len(),
+        16
+    );
+}
+
+#[test]
+fn encoded_bytes_include_unicode_escaping_and_padding() {
+    let mut value = fixture("full-original-fields");
     value["hero"] = json!(format!("{}\\\"", "ä".repeat(39)));
     let bytes = serde_json::to_vec(&value).unwrap();
     assert_eq!(value["hero"].as_str().unwrap().len(), 80);
     assert_eq!(contract::body_status(&bytes), 204);
-    for (size, expected) in [(2047, 204), (2048, 204), (2049, 413)] {
+    for (size, expected) in [(32767, 204), (32768, 204), (32769, 413)] {
         let mut body = bytes.clone();
         body.resize(size, b' ');
         assert_eq!(contract::body_status(&body), expected);
@@ -74,8 +144,36 @@ fn bytes_include_unicode_escaping_and_whitespace() {
 }
 
 #[test]
+fn documented_schema_is_closed_and_versioned() {
+    let schema: Value = serde_json::from_str(SCHEMA).unwrap();
+    assert_eq!(schema["properties"]["schema_version"]["const"], 3);
+    assert_eq!(schema["additionalProperties"], false);
+    for name in [
+        "details",
+        "scoreboard",
+        "team",
+        "loadout",
+        "ability",
+        "structure",
+        "objectives",
+        "objective",
+        "midboss",
+    ] {
+        assert_eq!(
+            schema["$defs"][name]["additionalProperties"], false,
+            "{name}"
+        );
+    }
+    assert_eq!(
+        schema["$defs"]["details"]["properties"]["schema_version"]["const"],
+        1
+    );
+    assert_eq!(schema["required"].as_array().unwrap().len(), 6);
+}
+
+#[test]
 fn hero_and_writer_require_canonical_text() {
-    let mut value = minimal();
+    let mut value = fixture("minimal");
     for hero in [
         "",
         " Hero",
@@ -102,54 +200,53 @@ fn hero_and_writer_require_canonical_text() {
 }
 
 #[test]
-fn all_legacy_and_nested_private_fields_are_rejected() {
-    for field in [
-        "match_id",
-        "kills",
-        "deaths",
-        "assists",
-        "team_souls",
-        "enemy_souls",
-        "game_mode",
-        "details",
-        "scoreboard",
-        "teams",
-        "own_loadout",
-        "structures",
-        "objectives",
-        "capabilities",
-        "player_id",
-        "steam_id",
-        "slot",
-        "level",
-        "alive",
-        "raw_memory",
+fn forbidden_identifiers_and_hidden_fields_are_rejected_at_every_depth() {
+    let full = fixture("full-original-fields");
+    for path in [
+        "",
+        "/details",
+        "/details/scoreboard/0",
+        "/details/teams/0",
+        "/details/own_loadout",
+        "/details/structures/0",
+        "/details/objectives/urn",
+        "/midboss",
     ] {
-        let mut value = minimal();
-        value[field] = Value::Null;
-        assert_eq!(status(&value), 422, "{field}");
+        for field in [
+            "match_id",
+            "name",
+            "steam_id",
+            "raw_memory",
+            "position",
+            "ultimate_cooldown",
+            "process_address",
+            "key",
+        ] {
+            let mut value = full.clone();
+            value.pointer_mut(path).unwrap()[field] = Value::Null;
+            assert_eq!(status(&value), 422, "{path}/{field}");
+        }
     }
-    let mut value = minimal();
-    value["midboss"] = json!({"present": false, "source": "game", "slot": null});
-    assert_eq!(status(&value), 422);
 }
 
 #[test]
-fn optional_values_and_numeric_boundaries() {
-    let mut value = minimal();
+fn missing_values_are_not_fabricated_and_invalid_ranges_are_rejected() {
+    let mut value = fixture("unknown-summary-and-detail");
+    assert_eq!(status(&value), 204);
+    assert_eq!(value["kills"], Value::Null);
     value["sequence"] = json!(9_007_199_254_740_991_u64);
     value["match_epoch"] = json!(9_007_199_254_740_991_u64);
     value["game_seconds"] = json!(86400);
-    value["paused"] = Value::Null;
-    value["midboss"] = json!({"present": true, "source": "game", "next_spawn_in_seconds": null});
     assert_eq!(status(&value), 204);
-    value["midboss"] = json!({"present": false, "source": "game", "next_spawn_in_seconds": 7200});
-    assert_eq!(status(&value), 204);
-    value["midboss"]["next_spawn_in_seconds"] = json!(7201);
-    assert_eq!(status(&value), 400);
-    value["midboss"] = Value::Null;
     value["match_epoch"] = json!(9_007_199_254_740_992_u64);
     assert_eq!(status(&value), 400);
+    let mut full = fixture("full-original-fields");
+    full["details"]["teams"][0]["souls"] = Value::Null;
+    full["details"]["teams"][0]["complete"] = json!(false);
+    full["details"]["own_loadout"]["health"] = json!(-1);
+    assert_eq!(status(&full), 204);
+    full["details"]["own_loadout"]["health"] = json!(-2);
+    assert_eq!(status(&full), 400);
 }
 
 #[test]
@@ -157,22 +254,15 @@ fn malformed_and_structurally_invalid_bodies_are_distinct() {
     assert_eq!(contract::body_status(b"{"), 400);
     assert_eq!(contract::body_status(b"null"), 422);
     assert_eq!(
-        contract::body_status(
-            br#"[2,"123e4567-e89b-42d3-a456-426614174000",1,1,"Infernus",60,null,null]"#
-        ),
+        contract::body_status(br#"[3,"123e4567-e89b-42d3-a456-426614174000",1,1,"Infernus",60]"#),
         422
     );
-    let mut array_boss = minimal();
-    array_boss["midboss"] = json!([false, "game", 90]);
-    assert_eq!(status(&array_boss), 422);
-    let duplicate = br#"{"schema_version":2,"schema_version":2,"writer_id":"123e4567-e89b-42d3-a456-426614174000","sequence":1,"match_epoch":1,"hero":"Infernus","game_seconds":60}"#;
+    let duplicate = br#"{"schema_version":3,"schema_version":3,"writer_id":"123e4567-e89b-42d3-a456-426614174000","sequence":1,"match_epoch":1,"hero":"Infernus","game_seconds":60}"#;
     assert_eq!(contract::body_status(duplicate), 422);
-    for field in minimal().as_object().unwrap().keys() {
-        let mut value = minimal();
-        value.as_object_mut().unwrap().remove(field);
-        assert_eq!(status(&value), 422, "{field}");
-    }
-    let mut value = minimal();
+    let mut value = fixture("full-original-fields");
+    value["details"]["scoreboard"][0] = json!(["own", true]);
+    assert_eq!(status(&value), 422);
+    let mut value = fixture("minimal");
     value["paused"] = json!("true");
     assert_eq!(status(&value), 422);
     value["paused"] = Value::Null;

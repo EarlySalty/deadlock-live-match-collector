@@ -1,68 +1,56 @@
-Live-Match-Daten für dein Twitch-Overlay
+Deadlock Live Match Collector – interner Windows-Funktionstest
 
-Anleitung für den geplanten ersten Release (API v3, Upload-Schema 2).
-Die Funktion darf erst nach technischer Abnahme und Freigabe genutzt werden.
+Diese Anleitung gilt für den erweiterten Funktionskandidaten, API v3 mit
+Upload-Schema 3. Noch kein öffentlicher Release.
 
-Vor dem ersten Start
+Voraussetzungen
 
-Der Collector liest den Speicher des laufenden Spiels über einen
-Read-only-Reader. Er verändert das Spiel nicht und automatisiert keine
-Spielaktionen. Das garantiert aber weder die Zulässigkeit nach Valve-,
-Anti-Cheat- oder Turnierregeln noch Schutz vor Sanktionen. Nutze ihn erst,
-wenn die Regeln für deinen konkreten Einsatz geprüft und die Nutzung
-freigegeben ist.
+Ein freigegebener isolierter Twitch-Bot-Testserver mit passendem Vertrag,
+ein autorisierter Testkanal und eine Windows-x64-Test-EXE mit Prüfsumme.
+Prüfe vor dem Start die SHA-256-Prüfsumme der erhaltenen Datei.
+Windows SmartScreen kann vor einer unsignierten App warnen. Meldet ein
+Virenscanner eine konkrete Bedrohung, lass die Datei gesperrt. Deaktiviere
+keine Schutzmechanismen.
 
-Windows kann bei dieser unsignierten Anwendung „Der Computer wurde durch
-Windows geschützt“ anzeigen. Vergleiche die SHA-256-Prüfsumme der ZIP
-mit SHA256SUMS aus demselben Release. Stimmen beide überein und vertraust
-du der Quelle, kannst du den Start bestätigen, falls Windows das anbietet.
-Meldet dein Virenscanner eine konkrete Bedrohung, lass die Datei gesperrt.
-Melde Erkennungsname, Collector-Version und SHA-256-Prüfsumme der EXE unter
-https://github.com/EarlySalty/deadlock-live-match-collector/issues.
-Halte deinen Kanalschlüssel geheim.
+Der Collector liest Spielprozessspeicher. Read-only-Zugriff garantiert
+keine Zulässigkeit nach Valve-, Anti-Cheat- oder Turnierregeln. Einen echten
+Spieltest erst nach Prüfung der Regeln und Freigabe der Testumgebung
+durchführen; keine Schutzmechanismen umgehen.
 
-Einrichtung nach Freigabe
+Einrichtung
 
-1. Öffne den Overlay-Baukasten im Partner-Dashboard, aktiviere die Karten
-   und kopiere die Overlay-URL in eine OBS-Browserquelle.
-2. Erstelle einen Verbindungsschlüssel für deinen Kanal.
-3. Entpacke die ZIP auf deinem Windows-Spielrechner und starte
-   live-match-collector.exe. Gib den Schlüssel im Konsolenfenster ein.
-   Die Eingabe bleibt unsichtbar. Der Schlüssel beginnt mit dlm_ und
-   enthält danach 64 hexadezimale Zeichen.
-4. Lass das Fenster während des Spiels geöffnet. Mit Strg+C beendest du
-   die Übertragung. Erneuere den Schlüssel vor einem Collector-Neustart.
-   Nutze nur eine Collector-Instanz; ein alter Schlüssel wird durch
-   Erneuern ungültig. Bei einem Verbindungskonflikt nicht blind neu senden.
+1. Öffne das Partner-Dashboard der autorisierten Testumgebung und erzeuge
+   einen Verbindungsschlüssel für den Testkanal.
+2. Starte die passende Windows-Test-EXE. Füge den Schlüssel in das
+   Konsolenfenster ein (dlm_ + 64 Hex-Zeichen). Die Eingabe bleibt
+   unsichtbar. Der Schlüssel gehört niemals in eine OBS-URL oder Logs.
+3. Prüfe zunächst die synthetische Strecke über den Testserver. Starte
+   erst nach Freigabe das echte Spiel und prüfe die Bot-Ausgabe.
+4. Mit Strg+C beendest du die Übertragung. Bei einem neuen Collector-Prozess
+   kann eine Schlüsselrotation nötig sein. Eine lange Pause allein ist
+   kein Grund zur Rotation: bei gültigem Writer und nachgewiesenem
+   Spielfortschritt kann die Übertragung wiederaufgenommen werden.
+   Ist der Epoch-Zustand verloren, wartet der Collector auf das nächste
+   echte Match.
 
-Welche Daten werden übertragen?
+Übertragene Werte
 
-Der geplante v3-Vertrag sendet deinen Helden und die beobachtete Spielzeit,
-optional den eindeutig erkannten Pausenstatus und nur im normalen Modus
-den vom Spiel gemeldeten Mid-Boss-Zustand bzw. seine nächste Spawnzeit.
-Andere Spawnzeiten werden nicht geraten. Eine zufällige Kennung je
-Programmstart und Ordnungszähler dienen der Abwehr alter Uploads.
-Die tatsächliche Match-ID bleibt nur im Arbeitsspeicher des Collectors.
-Spielerlisten, fremde Helden, Kills, Tode, Assists, Seelen, Inventar,
-Gebäudedaten, andere Objectives und Rohspeicher werden nicht übertragen.
+Eigener Held, Spielzeit, Spielmodus, Pause, Kills/Tode/Assists, Team-Souls,
+sichtbares Scoreboard und Teamstatistiken, eigener Loadout mit Items und
+Ability-Upgrades, sichtbare Strukturen sowie Objectives/Timer.
+Unbekannte Werte bleiben leer; geschätzte Bridge-Buff-Timer sind getrennt
+gekennzeichnet. Keine Spielernamen, Steam-IDs, echte Match-ID, Rohspeicher,
+Positionen oder neuen versteckten Gegnerinformationen.
 
-Jeder, der deinen Twitch-Kanalnamen kennt, kann die aktuellen öffentlichen
-Overlay-Werte abfragen. Die Overlay-URL ist kein Geheimnis. Die angezeigten
-Werte können mit öffentlich bekannten Spiel- oder Streamdaten verknüpft
-werden. Sie sind nicht anonym. Der Dienstbetreiber verarbeitet die
-Kanalzuordnung, den letzten Snapshot und interne Ordnungsdaten. Die private
-Dashboard-Statusanzeige ist auf den eigenen Kanal beschränkt.
+Die vorgesehenen Live-Spielwerte bleiben nur kurzzeitig im RAM des
+Testservers. Keine Speicherung von Payloads in Datenbanken, Dateien,
+Logs oder Backups. Die vollständigen Werte sind für autorisierte
+Bot-Funktionen und den eigenen Partnerkanal bestimmt. Die bestehende
+kleine öffentliche Overlay-Projektion bleibt unverändert und ist über
+den Twitch-Kanalnamen auffindbar. Nach 12 Sekunden ohne neue frische
+Beobachtung wird sie stale; nach 60 Sekunden wird der Snapshot gelöscht.
+Das Verhalten muss im echten Testaufbau nachgewiesen werden.
 
-Die geplante Anzeige blendet unveränderte Daten nach 12 Sekunden aus,
-auch während einer längeren unveränderten Pause. Ein Wechsel des
-Pausenstatus allein verlängert die Anzeige nicht. Das ist keine Löschfrist.
-Die technische Zielvorgabe sieht nach 60 Sekunden ohne frische Beobachtung
-vor, die Sitzung für weitere Uploads derselben Match-Epoche zu schließen
-und den Snapshot anschließend zu löschen. Das ist keine Zusage für den
-Produktionsbetrieb. Die tatsächliche Löschung, Aufbewahrung von Logs und Backups und der
-Datenschutzhinweis müssen vor Veröffentlichung geprüft und freigegeben sein.
-
-Der Verbindungsschlüssel gehört nur in das Windows-Programm, nicht in
-die OBS-URL, in Fehlermeldungen oder in einen öffentlichen Bericht.
-Der Collector benötigt die passende v3-API und Datenbankmigration.
-Bei einer Störung wird nicht auf die alte Upload-API zurückgefallen.
+Eine Annahmebestätigung allein beweist nicht, dass die Spieldaten frisch
+sind oder die Bot-Ausgabe funktioniert. Keine öffentlichen Releases,
+keine produktive Verbindung und keine echten Spieltests ohne Freigabe.
