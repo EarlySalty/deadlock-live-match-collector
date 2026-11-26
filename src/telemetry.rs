@@ -101,6 +101,9 @@ pub fn observation(s: &LiveSnapshot, heroes: &HeroCatalog) -> Option<Observation
         return None;
     }
     let hero_id = player.hero_id.filter(|id| id.0 > 0)?;
+    if !heroes.is_localised(hero_id) {
+        return None;
+    }
     let hero = limits::hero_name(heroes.hero_name(hero_id)?)?.to_owned();
     let clock = &s.clock;
     if !clock.now?.is_finite()

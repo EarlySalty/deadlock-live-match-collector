@@ -1,11 +1,12 @@
 mod limits;
+mod local_assets;
 mod telemetry;
 
 use std::collections::HashSet;
 use std::io::{self, IsTerminal, Write};
 use std::mem::discriminant;
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use deadlock_data::HeroCatalog;
 use deadlock_reader::snapshot::{Context, LiveSnapshot, Perspective};
@@ -84,6 +85,7 @@ enum Status {
     Outdated,
     Excluded,
     Unreadable,
+    AssetsUnavailable,
     OldMatch,
     CounterExhausted,
     InvalidBody,
@@ -122,6 +124,7 @@ impl Status {
             Status::Outdated => "Deadlock hat sich seit dieser Programmversion verändert. Es wird nichts übertragen. Prüfe, ob es eine neuere Version des Collectors gibt.".to_owned(),
             Status::Excluded => "Für dieses Match lädt Deadlock selbst keine Statistiken hoch. Der Collector sendet deshalb nichts.".to_owned(),
             Status::Unreadable => "Match erkannt, aber die Spieldaten sind nicht vollständig lesbar. Solange wird nichts übertragen.".to_owned(),
+            Status::AssetsUnavailable => "Die lokalen Deadlock-Spieldaten konnten nicht gelesen werden. Es wird nichts gesendet. Prüfe die Spielinstallation und die Collector-Version.".to_owned(),
             Status::InvalidBody => "Die Live-Daten konnten nicht als JSON erstellt werden. Es wird nichts gesendet.".to_owned(),
             Status::BodyTooLarge => format!("Die Live-Daten überschreiten die zulässige Größe von {} Bytes. Es wird nichts gesendet.", limits::BODY_BYTES),
             Status::OldMatch => "Ein früher erkanntes Match wurde erneut erkannt. Es wird nichts gesendet.".to_owned(),
@@ -198,6 +201,9 @@ fn prepare(
     if id.is_none() {
         return Err(Status::Unreadable);
     }
+    if heroes.is_empty() {
+        return Err(Status::AssetsUnavailable);
+    }
     telemetry::observation(s, heroes).ok_or(Status::Unreadable)
 }
 
@@ -212,22 +218,29 @@ fn attach_error(previous: Option<String>, attached: &Attached) -> Option<String>
 fn read(
     supervisor: &mut ReaderSupervisor,
     blocked: &mut Option<String>,
-    heroes: &HeroCatalog,
+    assets: &mut local_assets::LocalAssets,
     writer: &mut Writer,
 ) -> Result<Observation, Status> {
     let attached = supervisor.acquire();
     *blocked = attach_error(blocked.take(), &attached);
+    let fresh_attach = matches!(&attached, Attached::Fresh(_));
     let reader = match attached {
         Attached::Fresh(reader) | Attached::Held(reader) => reader,
-        _ => return Err(blocked.clone().map_or(Status::Waiting, Status::Blocked)),
+        _ => {
+            assets.clear();
+            return Err(blocked.clone().map_or(Status::Waiting, Status::Blocked));
+        }
     };
+    assets.refresh(reader.game_dir(), fresh_attach, Instant::now());
     match reader.live_snapshot() {
         Ok(snapshot) => {
             supervisor.succeeded();
-            prepare(snapshot.as_ref(), heroes, writer)
+            prepare(snapshot.as_ref(), assets.catalog(), writer)
         }
         Err(_) => {
-            supervisor.failed();
+            if supervisor.failed() {
+                assets.clear();
+            }
             Err(Status::ReadFailed)
         }
     }
@@ -448,7 +461,7 @@ fn run() {
             1,
         ),
     };
-    let heroes = HeroCatalog::bundled();
+    let mut assets = local_assets::LocalAssets::default();
     let mut supervisor = ReaderSupervisor::new(PERIOD);
     let mut announcer = Announcer::new();
     let mut blocked = None;
@@ -456,7 +469,7 @@ fn run() {
     let mut writer = Writer::new();
     eprintln!("Warte auf ein laufendes Deadlock-Match. Beenden mit Strg+C.");
     loop {
-        let (status, hint) = match read(&mut supervisor, &mut blocked, &heroes, &mut writer) {
+        let (status, hint) = match read(&mut supervisor, &mut blocked, &mut assets, &mut writer) {
             Ok(observation) => match writer.packet(observation) {
                 Ok(data) => match upload(&client, ENDPOINT, &token, &data) {
                     Ok(result) => result,
@@ -514,7 +527,11 @@ mod tests {
     }
 
     fn observation(s: &LiveSnapshot) -> Result<Observation, Status> {
-        prepare(Some(s), &HeroCatalog::bundled(), &mut Writer::new())
+        prepare(
+            Some(s),
+            &local_assets::synthetic_catalog(),
+            &mut Writer::new(),
+        )
     }
 
     fn timer(source: TimerSource, present: bool, seconds: f32) -> ObjectiveTimer {
@@ -527,7 +544,7 @@ mod tests {
     }
 
     fn packet(s: &LiveSnapshot, writer: &mut Writer) -> Value {
-        let sample = prepare(Some(s), &HeroCatalog::bundled(), writer).unwrap();
+        let sample = prepare(Some(s), &local_assets::synthetic_catalog(), writer).unwrap();
         let data = writer.packet(sample).unwrap();
         serde_json::from_slice(&encode_body(&data).unwrap()).unwrap()
     }
@@ -709,6 +726,28 @@ mod tests {
     }
 
     #[test]
+    fn missing_or_unlocalized_catalog_cannot_create_upload() {
+        let mut writer = Writer::new();
+        let s = snapshot();
+        assert_eq!(
+            prepare(Some(&s), &HeroCatalog::default(), &mut writer),
+            Err(Status::AssetsUnavailable)
+        );
+        let unlocalized = HeroCatalog::new(local_assets::synthetic_catalog().all().to_vec());
+        assert_eq!(
+            prepare(Some(&s), &unlocalized, &mut writer),
+            Err(Status::Unreadable)
+        );
+        assert_eq!(writer.sequence, 0);
+        let sample = prepare(Some(&s), &local_assets::synthetic_catalog(), &mut writer).unwrap();
+        let data = writer.packet(sample).unwrap();
+        let body: Value = serde_json::from_slice(&encode_body(&data).unwrap()).unwrap();
+        assert_eq!(body["hero"], "Infernus");
+        assert_eq!(body["sequence"], 1);
+        assert_eq!(body["match_epoch"], 1);
+    }
+
+    #[test]
     fn local_eligibility_and_roster_still_fail_closed_without_scores() {
         assert!(observation(&snapshot()).is_ok());
         let mut s = snapshot();
@@ -814,7 +853,7 @@ mod tests {
 
     #[test]
     fn writer_epoch_sequence_survive_detach_timeout_and_reject_old_match() {
-        let heroes = HeroCatalog::bundled();
+        let heroes = local_assets::synthetic_catalog();
         let mut writer = Writer::new();
         let mut s = snapshot();
         let first = packet(&s, &mut writer);
@@ -1043,7 +1082,7 @@ mod tests {
     }
 
     fn next_test_payload(writer: &mut Writer, s: &LiveSnapshot) -> Payload {
-        let observation = prepare(Some(s), &HeroCatalog::bundled(), writer).unwrap();
+        let observation = prepare(Some(s), &local_assets::synthetic_catalog(), writer).unwrap();
         writer.packet(observation).unwrap()
     }
 
@@ -1159,7 +1198,7 @@ mod tests {
 
     #[test]
     fn excluded_or_incomplete_new_match_cannot_reopen_an_older_epoch() {
-        let heroes = HeroCatalog::bundled();
+        let heroes = local_assets::synthetic_catalog();
         let mut writer = Writer::new();
         let mut s = snapshot();
         assert_eq!(packet(&s, &mut writer)["match_epoch"], 1);
@@ -1249,7 +1288,7 @@ mod tests {
 
     #[test]
     fn names_the_reason_when_nothing_is_sent() {
-        let heroes = HeroCatalog::bundled();
+        let heroes = local_assets::synthetic_catalog();
         assert_eq!(
             prepare(None, &heroes, &mut Writer::new()),
             Err(Status::Waiting)
@@ -1274,7 +1313,7 @@ mod tests {
 
     #[test]
     fn any_drift_stops_the_upload_inside_and_outside_a_match() {
-        let heroes = HeroCatalog::bundled();
+        let heroes = local_assets::synthetic_catalog();
         let mut s = snapshot();
         s.drift = vec![Drift::StaleOffset {
             class: "C_CitadelGameRules".to_owned(),
