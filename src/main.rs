@@ -3,10 +3,10 @@ mod contract;
 mod limits;
 mod telemetry;
 
-use std::io::{self, IsTerminal};
+use std::io::{self, IsTerminal, Write};
 use std::mem::discriminant;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
 use deadlock_core::HeroId;
 use deadlock_data::HeroCatalog;
@@ -22,6 +22,9 @@ use telemetry::Side;
 const ENDPOINT: &str = "https://deutsche-deadlock-community.de/twitch/api/v2/live-match";
 const PERIOD: Duration = Duration::from_secs(3);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_RETRY: Duration = Duration::from_secs(60);
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+const USER_AGENT: &str = concat!("live-match-collector/", env!("CARGO_PKG_VERSION"));
 const KEY_REJECTED: &str = "Verbindungsschlüssel abgelehnt. Erstelle im Overlay-Baukasten einen neuen Schlüssel und starte das Programm neu.";
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -84,6 +87,8 @@ enum Status {
     Outdated,
     Excluded,
     Unreadable,
+    InvalidBody,
+    BodyTooLarge,
     Sending,
     Rejected(u16),
     Unreachable,
@@ -92,7 +97,7 @@ enum Status {
 impl Status {
     fn patience(&self) -> u8 {
         match self {
-            Status::Sending => 1,
+            Status::Sending | Status::InvalidBody | Status::BodyTooLarge => 1,
             Status::Rejected(_) | Status::Unreachable | Status::Blocked(_) => 3,
             _ => 5,
         }
@@ -114,6 +119,8 @@ impl Status {
             Status::Outdated => "Deadlock hat sich seit dieser Programmversion verändert. Es wird nichts übertragen. Prüfe, ob es eine neuere Version des Collectors gibt.".to_owned(),
             Status::Excluded => "Für dieses Match lädt Deadlock selbst keine Statistiken hoch. Der Collector sendet deshalb nichts.".to_owned(),
             Status::Unreadable => "Match erkannt, aber die Spieldaten sind nicht vollständig lesbar. Solange wird nichts übertragen.".to_owned(),
+            Status::InvalidBody => "Die Live-Daten konnten nicht als JSON erstellt werden. Es wird nichts gesendet.".to_owned(),
+            Status::BodyTooLarge => format!("Die Live-Daten überschreiten die zulässige Größe von {} Bytes. Es wird nichts gesendet.", limits::BODY_BYTES),
             Status::Sending => "Match erkannt. Die Live-Daten werden übertragen.".to_owned(),
             Status::Rejected(code) => format!("Der Server hat die Übertragung abgelehnt (HTTP {code}). Es wird weiter versucht."),
             Status::Unreachable => "Der Server ist nicht erreichbar. Es wird weiter versucht.".to_owned(),
@@ -264,37 +271,80 @@ fn checked_token(input: &str) -> Result<String, &'static str> {
     if token.is_empty() {
         return Err("Es wurde kein Verbindungsschlüssel eingegeben.");
     }
-    if !token.chars().all(|c| c.is_ascii_graphic()) {
-        return Err("Der Verbindungsschlüssel enthält ungültige Zeichen. Kopiere ihn vollständig aus dem Overlay-Baukasten.");
+    if !token.strip_prefix("dlm_").is_some_and(|suffix| {
+        suffix.len() == 64 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }) {
+        return Err("Der Verbindungsschlüssel hat ein ungültiges Format. Kopiere ihn vollständig aus dem Overlay-Baukasten.");
     }
     Ok(token.to_owned())
 }
 
-fn read_token() -> Result<String, &'static str> {
-    if !io::stdin().is_terminal() {
-        let mut input = String::new();
-        io::stdin()
-            .read_line(&mut input)
-            .map_err(|_| UNREADABLE_KEY)?;
-        return checked_token(&input);
-    }
+fn prompt_token(
+    interactive: bool,
+    mut input: impl FnMut() -> io::Result<String>,
+    mut report: impl FnMut(&str),
+) -> Result<String, &'static str> {
     loop {
-        let input =
-            rpassword::prompt_password("Verbindungsschlüssel: ").map_err(|_| UNREADABLE_KEY)?;
-        match checked_token(&input) {
+        let value = input().map_err(|_| UNREADABLE_KEY)?;
+        match checked_token(&value) {
             Ok(token) => return Ok(token),
-            Err(reason) => eprintln!("{reason}"),
+            Err(reason) if interactive => report(reason),
+            Err(reason) => return Err(reason),
         }
     }
 }
 
-fn leave(message: &str, code: i32) -> ! {
-    eprintln!("{message}");
-    if io::stdin().is_terminal() {
-        eprintln!("Drücke die Eingabetaste, um das Programm zu schließen.");
+fn read_token() -> Result<String, &'static str> {
+    let interactive = io::stdin().is_terminal();
+    prompt_token(
+        interactive,
+        || {
+            if interactive {
+                {
+                    let mut output = io::stderr().lock();
+                    write!(output, "Verbindungsschlüssel: ")?;
+                    output.flush()?;
+                }
+                rpassword::read_password()
+            } else {
+                let mut input = String::new();
+                if io::stdin().read_line(&mut input)? == 0 {
+                    return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+                }
+                Ok(input)
+            }
+        },
+        |reason| eprintln!("{reason}"),
+    )
+}
+
+fn finish(code: i32) -> ! {
+    if io::stdin().is_terminal() && io::stderr().is_terminal() {
+        let _ = writeln!(
+            io::stderr(),
+            "Drücke die Eingabetaste, um das Programm zu schließen."
+        );
         let _ = io::stdin().read_line(&mut String::new());
     }
     std::process::exit(code)
+}
+
+fn leave(message: &str, code: i32) -> ! {
+    let _ = writeln!(io::stderr(), "{message}");
+    finish(code)
+}
+
+fn guarded_run(run: impl FnOnce() + std::panic::UnwindSafe) {
+    std::panic::set_hook(Box::new(|_| {
+        let _ = writeln!(
+            io::stderr(),
+            "Unerwarteter Programmfehler (Collector {VERSION}). Bitte melde die Version und den Fehler."
+        );
+    }));
+    if let Err(payload) = std::panic::catch_unwind(run) {
+        std::mem::forget(payload);
+        finish(1);
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -309,12 +359,92 @@ fn outcome(code: Option<u16>) -> Result<Status, KeyRejected> {
     }
 }
 
-fn upload(client: &Client, token: &str, data: &Payload) -> Result<Status, KeyRejected> {
-    let sent = client.post(ENDPOINT).bearer_auth(token).json(data).send();
-    outcome(sent.ok().map(|response| response.status().as_u16()))
+fn encode_body(data: &impl Serialize) -> Result<Vec<u8>, Status> {
+    let body = serde_json::to_vec(data).map_err(|_| Status::InvalidBody)?;
+    if body.len() > limits::BODY_BYTES {
+        return Err(Status::BodyTooLarge);
+    }
+    Ok(body)
+}
+
+fn retry_after(value: &str, now: SystemTime) -> Option<Duration> {
+    let value = value.trim();
+    let delay = if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        Duration::from_secs(value.parse().unwrap_or(u64::MAX))
+    } else {
+        httpdate::parse_http_date(value)
+            .ok()?
+            .duration_since(now)
+            .unwrap_or_default()
+    };
+    Some(delay.min(MAX_RETRY))
+}
+
+fn upload(
+    client: &Client,
+    endpoint: &str,
+    token: &str,
+    data: &impl Serialize,
+) -> Result<(Status, Option<Duration>), KeyRejected> {
+    let body = match encode_body(data) {
+        Ok(body) => body,
+        Err(status) => return Ok((status, None)),
+    };
+    let sent = client
+        .post(endpoint)
+        .bearer_auth(token)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body)
+        .send();
+    match sent {
+        Ok(response) => {
+            let status = outcome(Some(response.status().as_u16()))?;
+            let delay = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| retry_after(value, SystemTime::now()));
+            Ok((status, delay))
+        }
+        Err(_) => Ok((Status::Unreachable, None)),
+    }
+}
+
+struct RetryPacing {
+    delay: Duration,
+}
+
+impl RetryPacing {
+    fn new() -> Self {
+        Self { delay: PERIOD }
+    }
+
+    fn after(&mut self, status: &Status, hint: Option<Duration>) -> Duration {
+        if status.failing() {
+            self.delay = (self.delay * 2).min(MAX_RETRY);
+            self.delay.max(hint.unwrap_or_default()).min(MAX_RETRY)
+        } else {
+            if *status == Status::Sending {
+                self.delay = PERIOD;
+            }
+            PERIOD
+        }
+    }
+}
+
+fn client_builder() -> reqwest::blocking::ClientBuilder {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(REQUEST_TIMEOUT)
+        .user_agent(USER_AGENT)
 }
 
 fn main() {
+    guarded_run(run);
+}
+
+fn run() {
+    eprintln!("Deadlock Live Match Collector {VERSION}");
     if std::env::args_os().len() != 1 {
         leave(
             "Dieses Programm akzeptiert keine Befehlszeilenargumente.",
@@ -325,12 +455,7 @@ fn main() {
         Ok(token) => token,
         Err(reason) => leave(reason, 1),
     };
-    let client = match Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .https_only(true)
-        .timeout(REQUEST_TIMEOUT)
-        .build()
-    {
+    let client = match client_builder().https_only(true).build() {
         Ok(client) => client,
         Err(_) => leave(
             "Die sichere Verbindung konnte nicht eingerichtet werden.",
@@ -341,20 +466,21 @@ fn main() {
     let mut supervisor = ReaderSupervisor::new(PERIOD);
     let mut announcer = Announcer::new();
     let mut blocked = None;
+    let mut pacing = RetryPacing::new();
     eprintln!("Warte auf ein laufendes Deadlock-Match. Beenden mit Strg+C.");
     loop {
-        let started = Instant::now();
-        let status = match read(&mut supervisor, &mut blocked, &heroes) {
-            Ok(data) => match upload(&client, &token, &data) {
-                Ok(status) => status,
+        let (status, hint) = match read(&mut supervisor, &mut blocked, &heroes) {
+            Ok(data) => match upload(&client, ENDPOINT, &token, &data) {
+                Ok(result) => result,
                 Err(KeyRejected) => leave(KEY_REJECTED, 1),
             },
-            Err(status) => status,
+            Err(status) => (status, None),
         };
+        let delay = pacing.after(&status, hint);
         if let Some(message) = announcer.observe(status) {
             eprintln!("{message}");
         }
-        thread::sleep(PERIOD.saturating_sub(started.elapsed()));
+        thread::sleep(delay);
     }
 }
 
@@ -640,12 +766,22 @@ mod tests {
     }
 
     #[test]
-    fn a_row_outside_both_playing_teams_stops_the_summary() {
+    fn filtered_rows_cannot_satisfy_the_expected_roster() {
         let heroes = HeroCatalog::bundled();
+        for invalid in [None, Some(Team::NEUTRAL), Some(Team::SPECTATOR)] {
+            let mut s = snapshot();
+            s.players[1].team = invalid;
+            assert_eq!(Side::of(invalid, Team::AMBER), Side::Unknown);
+            assert_eq!(s.scoreboard().count(), 1);
+            assert_eq!(prepare(Some(&s), &heroes), Err(Status::Unreadable));
+        }
         let mut s = snapshot();
-        assert_eq!(Side::of(None, Team::AMBER), Side::Unknown);
-        s.players[1].team = None;
-        assert_eq!(s.scoreboard().count(), 1);
+        s.players[1].is_spectator = true;
+        assert_eq!(s.scoreboard().count(), 2);
+        assert_eq!(prepare(Some(&s), &heroes), Err(Status::Unreadable));
+        s.players[1].is_spectator = false;
+        assert_eq!(prepare(Some(&s), &heroes).unwrap().enemy_souls, 600);
+        s.players[1].team = Some(Team::AMBER);
         assert_eq!(prepare(Some(&s), &heroes), Err(Status::Unreadable));
     }
 
@@ -1099,11 +1235,354 @@ mod tests {
     }
 
     #[test]
-    fn accepts_only_keys_that_fit_an_http_header() {
-        assert_eq!(checked_token("  dlm_abc123\r\n").unwrap(), "dlm_abc123");
-        for invalid in ["", " \r\n", "dlm_abc 123", "dlm_schlüssel", "dlm_\u{7}abc"] {
-            assert!(checked_token(invalid).is_err(), "accepted {invalid:?}");
+    fn accepts_only_the_service_key_shape() {
+        let token = format!("dlm_{}", "aB09".repeat(16));
+        assert_eq!(checked_token(&format!("  {token}\r\n")).unwrap(), token);
+        for invalid in [
+            String::new(),
+            " \r\n".to_owned(),
+            "dlm_abc123".to_owned(),
+            "https://example.invalid/overlay".to_owned(),
+            format!("DLM_{}", "a".repeat(64)),
+            format!("dlm_{}", "a".repeat(63)),
+            format!("dlm_{}", "a".repeat(65)),
+            format!("dlm_{}g", "a".repeat(63)),
+            format!("dlm_{} ", "a ".repeat(32)),
+            format!("dlm_{}", "ü".repeat(32)),
+        ] {
+            assert!(checked_token(&invalid).is_err());
         }
+    }
+
+    #[test]
+    fn interactive_key_input_reprompts_but_eof_and_piped_errors_stop() {
+        let valid = format!("dlm_{}", "f".repeat(64));
+        let mut inputs = [
+            Ok(" ".to_owned()),
+            Ok("dlm_abc".to_owned()),
+            Ok(valid.clone()),
+        ]
+        .into_iter();
+        let mut reports = 0;
+        assert_eq!(
+            prompt_token(true, || inputs.next().unwrap(), |_| reports += 1),
+            Ok(valid)
+        );
+        assert_eq!(reports, 2);
+        let mut reads = 0;
+        assert!(prompt_token(
+            false,
+            || {
+                reads += 1;
+                Ok("dlm_abc".to_owned())
+            },
+            |_| panic!("piped input must not reprompt")
+        )
+        .is_err());
+        assert_eq!(reads, 1);
+        for interactive in [true, false] {
+            assert_eq!(
+                prompt_token(
+                    interactive,
+                    || Err(io::ErrorKind::UnexpectedEof.into()),
+                    |_| panic!("EOF must not reprompt")
+                ),
+                Err(UNREADABLE_KEY)
+            );
+        }
+    }
+
+    #[test]
+    fn panic_guard_exits_without_disclosing_payload_or_waiting_on_piped_input() {
+        const CHILD: &str = "COLLECTOR_TEST_PANIC_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            guarded_run(|| panic!("synthetic confidential panic payload"));
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::panic_guard_exits_without_disclosing_payload_or_waiting_on_piped_input",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(&format!("Collector {VERSION}")));
+        assert!(!stderr.contains("synthetic confidential panic payload"));
+        assert!(!stderr.contains("Drücke die Eingabetaste"));
+    }
+
+    #[test]
+    fn retry_backoff_is_bounded_and_resets_only_on_success() {
+        let mut pacing = RetryPacing::new();
+        for (status, seconds) in [
+            (Status::Rejected(404), 6),
+            (Status::Rejected(429), 12),
+            (Status::Rejected(503), 24),
+            (Status::Unreachable, 48),
+            (Status::Rejected(500), 60),
+            (Status::Unreachable, 60),
+        ] {
+            assert_eq!(pacing.after(&status, None), Duration::from_secs(seconds));
+        }
+        assert_eq!(pacing.after(&Status::Waiting, None), PERIOD);
+        assert_eq!(pacing.after(&Status::Unreachable, None), MAX_RETRY);
+        assert_eq!(pacing.after(&Status::Sending, Some(MAX_RETRY)), PERIOD);
+        assert_eq!(
+            pacing.after(&Status::Rejected(429), Some(Duration::from_secs(999))),
+            MAX_RETRY
+        );
+        assert_eq!(
+            pacing.after(&Status::Rejected(429), Some(Duration::from_secs(1))),
+            Duration::from_secs(12)
+        );
+        assert_eq!(pacing.after(&Status::Sending, None), PERIOD);
+        assert_eq!(
+            pacing.after(&Status::Unreachable, None),
+            Duration::from_secs(6)
+        );
+    }
+
+    #[test]
+    fn retry_after_supports_seconds_dates_and_invalid_values() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        assert_eq!(retry_after("0", now), Some(Duration::ZERO));
+        assert_eq!(retry_after(" 21 ", now), Some(Duration::from_secs(21)));
+        assert_eq!(
+            retry_after("9999999999999999999999999", now),
+            Some(MAX_RETRY)
+        );
+        assert_eq!(
+            retry_after(&httpdate::fmt_http_date(now + Duration::from_secs(15)), now),
+            Some(Duration::from_secs(15))
+        );
+        assert_eq!(
+            retry_after(
+                &httpdate::fmt_http_date(now + Duration::from_secs(600)),
+                now
+            ),
+            Some(MAX_RETRY)
+        );
+        assert_eq!(
+            retry_after(&httpdate::fmt_http_date(now - Duration::from_secs(15)), now),
+            Some(Duration::ZERO)
+        );
+        for invalid in ["", "-1", "tomorrow", "1.5"] {
+            assert_eq!(retry_after(invalid, now), None);
+        }
+    }
+
+    #[test]
+    fn upload_sends_exact_json_bytes_and_version_and_reads_retry_after() {
+        use std::io::{BufRead, BufReader, Read};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let payload = json!({"hero": "ü"});
+        let expected = serde_json::to_vec(&payload).unwrap();
+        let server = thread::spawn(move || {
+            for response in [
+                "429 Too Many Requests",
+                "204 No Content",
+                "401 Unauthorized",
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(REQUEST_TIMEOUT)).unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut headers = String::new();
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    headers.push_str(&line.to_ascii_lowercase());
+                }
+                assert!(headers.starts_with("post / http/1.1"));
+                assert!(headers.contains(&format!(
+                    "user-agent: {}\r\n",
+                    USER_AGENT.to_ascii_lowercase()
+                )));
+                assert!(headers.contains("content-type: application/json\r\n"));
+                assert!(headers.contains("authorization: bearer synthetic-test-only\r\n"));
+                assert!(headers.contains(&format!("content-length: {}\r\n", expected.len())));
+                let mut body = vec![0; expected.len()];
+                reader.read_exact(&mut body).unwrap();
+                assert_eq!(body, expected);
+                write!(stream, "HTTP/1.1 {response}\r\nRetry-After: 17\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            }
+        });
+        let client = client_builder().no_proxy().build().unwrap();
+        assert_eq!(
+            upload(&client, &endpoint, "synthetic-test-only", &payload),
+            Ok((Status::Rejected(429), Some(Duration::from_secs(17))))
+        );
+        assert_eq!(
+            upload(&client, &endpoint, "synthetic-test-only", &payload),
+            Ok((Status::Sending, Some(Duration::from_secs(17))))
+        );
+        assert_eq!(
+            upload(&client, &endpoint, "synthetic-test-only", &payload),
+            Err(KeyRejected)
+        );
+        server.join().unwrap();
+        assert_eq!(
+            upload(&client, &endpoint, "synthetic-test-only", &payload),
+            Ok((Status::Unreachable, None))
+        );
+    }
+
+    #[test]
+    fn json_body_limit_counts_utf8_and_escaping_and_rejects_before_network() {
+        let exact = format!("{}{}", "ü".repeat((limits::BODY_BYTES - 4) / 2), "\"");
+        assert_eq!(encode_body(&exact).unwrap().len(), limits::BODY_BYTES);
+        assert_eq!(encode_body(&format!("{exact}x")), Err(Status::BodyTooLarge));
+        assert_eq!(
+            encode_body(&"a".repeat(limits::BODY_BYTES - 3))
+                .unwrap()
+                .len(),
+            limits::BODY_BYTES - 1
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let client = client_builder().no_proxy().build().unwrap();
+        assert_eq!(
+            upload(
+                &client,
+                &endpoint,
+                "synthetic-test-only",
+                &format!("{exact}x")
+            ),
+            Ok((Status::BodyTooLarge, None))
+        );
+        let invalid = std::collections::BTreeMap::from([(vec![1, 2], 3)]);
+        assert_eq!(encode_body(&invalid), Err(Status::InvalidBody));
+        assert_eq!(
+            upload(&client, &endpoint, "synthetic-test-only", &invalid),
+            Ok((Status::InvalidBody, None))
+        );
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn maximal_shape_payload_fits_the_wire_limit() {
+        let mut s = rich();
+        roster(&mut s, limits::SCOREBOARD_ROWS as u32);
+        s.match_id = Some(u64::MAX);
+        s.clock.now = Some(limits::CLOCK_SECONDS + 10.0);
+        s.paused = Some(false);
+        for (i, row) in s.players.iter_mut().enumerate() {
+            row.slot = Some(i as u32 + 1);
+            row.hero_id = Some(HeroId(u32::MAX));
+            row.level = Some(limits::LEVEL);
+            row.net_worth = Some(limits::SOULS / limits::SCOREBOARD_ROWS as u32);
+            let score_limit = if i == 0 {
+                limits::SUMMARY_SCORE
+            } else {
+                limits::STAT
+            };
+            row.kills = Some(score_limit);
+            row.deaths = Some(score_limit);
+            row.assists = Some(score_limit);
+            row.is_alive = Some(false);
+        }
+        let local = &mut s.players[0];
+        local.health = Some(1_000_000);
+        local.max_health = Some(1_000_000);
+        local.last_hits = Some(limits::STAT);
+        local.denies = Some(limits::STAT);
+        local.hero_damage = Some(limits::STAT);
+        local.objective_damage = Some(limits::STAT);
+        local.healing = Some(limits::STAT);
+        local.ability_points = Some(limits::STAT);
+        local.creep_souls = Some(limits::STAT);
+        local.secured_souls = Some(limits::STAT);
+        local.denied_souls = Some(limits::STAT);
+        local.neutral_souls = Some(limits::STAT);
+        local.farm_baseline = Some(limits::STAT);
+        local.kill_streak = Some(limits::STAT);
+        local.items = Some(vec![u32::MAX; limits::ITEMS]);
+        local.ability_upgrades = Some(vec![
+            AbilityUpgrade {
+                item_id: u32::MAX,
+                raw: 0,
+                unlocked: false,
+                points: limits::ABILITY_POINTS
+            };
+            limits::ABILITY_UPGRADES
+        ]);
+        s.objectives =
+            vec![structure(ObjectiveKind::Guardian, Team::AMBER, 8); limits::STRUCTURE_ROWS];
+        for team in &mut s.teams {
+            team.souls = limits::SOULS;
+            team.kills = limits::STAT;
+            team.deaths = limits::STAT;
+            team.assists = limits::STAT;
+            team.ability_points = limits::STAT;
+            team.last_hits = limits::STAT;
+            team.denies = limits::STAT;
+            team.hero_damage = limits::STAT;
+            team.objective_damage = limits::STAT;
+            team.healing = limits::STAT;
+            team.rejuvenators = Some(limits::REJUVENATORS);
+            team.structures_alive = limits::STRUCTURES_ALIVE;
+            team.structures_known = true;
+        }
+        let mut data = payload(&s, &HeroCatalog::bundled()).unwrap();
+        data.hero = "\"".repeat(limits::HERO_NAME_BYTES);
+        let body = encode_body(&data).unwrap();
+        let parsed = serde_json::from_slice::<Value>(&body).unwrap();
+        assert_eq!(judged(parsed.clone()), Ok(()));
+        assert_eq!(
+            parsed["details"]["scoreboard"].as_array().unwrap().len(),
+            limits::SCOREBOARD_ROWS
+        );
+        assert_eq!(
+            parsed["details"]["teams"].as_array().unwrap().len(),
+            limits::TEAM_ROWS
+        );
+        assert_eq!(
+            parsed["details"]["structures"].as_array().unwrap().len(),
+            limits::STRUCTURE_ROWS
+        );
+        assert_eq!(
+            parsed["details"]["own_loadout"]["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            limits::ITEMS
+        );
+        assert_eq!(
+            parsed["details"]["own_loadout"]["ability_upgrades"]
+                .as_array()
+                .unwrap()
+                .len(),
+            limits::ABILITY_UPGRADES
+        );
+        eprintln!("Maximal-shape wire payload: {} bytes", body.len());
+    }
+
+    #[test]
+    fn supervisor_reports_detach_and_clears_consecutive_failures() {
+        let mut supervisor = ReaderSupervisor::new(PERIOD);
+        assert!(!supervisor.failed());
+        assert!(supervisor.consecutive_failures() > 0);
+        supervisor.succeeded();
+        assert_eq!(supervisor.consecutive_failures(), 0);
+        assert!(
+            (0..128).any(|_| supervisor.failed()),
+            "reader never reported detachment within the test budget"
+        );
+        assert_eq!(supervisor.consecutive_failures(), 0);
+        assert!(!supervisor.failed());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use std::ops::RangeInclusive;
 
+pub const BODY_BYTES: usize = 32_768;
 pub const CLOCK_SECONDS: f32 = 86_400.0;
 pub const HERO_NAME_BYTES: usize = 80;
 pub const SUMMARY_SCORE: u32 = 1000;
