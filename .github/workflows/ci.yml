@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -20,26 +24,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y gcc-mingw-w64-x86-64
-          rustup target add x86_64-pc-windows-gnu
-      - name: Check formatting and lint
-        run: |
-          rustup component add rustfmt clippy
-          cargo fmt --all -- --check
-          cargo clippy --locked --all-targets -- -D warnings
-      - name: Test and package
+          rustup show
+      - name: Test, package, scan and verify
         id: package
-        run: |
-          cargo test --locked
-          archive=$(packaging/package-win64.sh)
-          echo "archive=$archive" >> "$GITHUB_OUTPUT"
-      - name: Scan the packaged Windows executable
-        env:
-          ARCHIVE: ${{ steps.package.outputs.archive }}
-        run: packaging/scan-win64.sh "$ARCHIVE"
-      - name: List the package
-        env:
-          ARCHIVE: ${{ steps.package.outputs.archive }}
-        run: |
-          unzip -l "$ARCHIVE"
-          (cd dist && sha256sum --check SHA256SUMS)
-          ls -l dist
+        run: bash packaging/build-checks.sh

@@ -2,6 +2,10 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+export TZ=UTC LC_ALL=C
+umask 022
+SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
+export SOURCE_DATE_EPOCH
 exec 3>&1 1>&2
 target=x86_64-pc-windows-gnu
 out="$(pwd)/dist"
@@ -38,7 +42,11 @@ while IFS=$'\t' read -r package manifest; do
 done < <(jq -r '.packages[] | select(.source != null) | [(.name + "-" + .version), .manifest_path] | @tsv' "$stage/metadata.json")
 cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$tree/Lizenzen/Rust.html"
 cp /usr/share/doc/mingw-w64-common/copyright "$tree/Lizenzen/MinGW-w64.txt"
-(cd "$tree" && zip -q -X -r "$stage/$archive" .)
+find "$tree" -type d -exec chmod 755 {} +
+find "$tree" -type f -exec chmod 644 {} +
+chmod 755 "$tree/live-match-collector.exe"
+find "$tree" -exec touch -d "@$SOURCE_DATE_EPOCH" {} +
+(cd "$tree" && find . -mindepth 1 -type f -print | sort | zip -q -X "$stage/$archive" -@)
 mv "$stage/$archive" "$out/$archive"
 (cd "$out" && sha256sum "$archive" | tee SHA256SUMS)
 echo "$out/$archive" >&3
