@@ -1,43 +1,68 @@
 Live-Match-Daten für dein Twitch-Overlay
 
+Anleitung für den geplanten ersten Release (API v3, Upload-Schema 2).
+Die Funktion darf erst nach technischer Abnahme und Freigabe genutzt werden.
+
 Vor dem ersten Start
 
-Windows kann bei dieser unsignierten Anwendung „Der Computer wurde durch
-Windows geschützt“ anzeigen. SmartScreen berücksichtigt unter anderem, wie
-bekannt eine Datei ist. Vergleiche die SHA-256-Prüfsumme der ZIP mit der
-veröffentlichten Prüfsumme. Stimmen beide überein und vertraust du der
-Quelle, kannst du den Start bestätigen, falls Windows das anbietet.
+Der Collector liest den Speicher des laufenden Spiels über einen
+Read-only-Reader. Er verändert das Spiel nicht und automatisiert keine
+Spielaktionen. Das garantiert aber weder die Zulässigkeit nach Valve-,
+Anti-Cheat- oder Turnierregeln noch Schutz vor Sanktionen. Nutze ihn erst,
+wenn die Regeln für deinen konkreten Einsatz geprüft und die Nutzung
+freigegeben ist.
 
+Windows kann bei dieser unsignierten Anwendung „Der Computer wurde durch
+Windows geschützt“ anzeigen. Vergleiche die SHA-256-Prüfsumme der ZIP
+mit SHA256SUMS aus demselben Release. Stimmen beide überein und vertraust
+du der Quelle, kannst du den Start bestätigen, falls Windows das anbietet.
 Meldet dein Virenscanner eine konkrete Bedrohung, lass die Datei gesperrt.
-Melde den Erkennungsnamen, die Collector-Version und die SHA-256-Prüfsumme
-der EXE unter https://github.com/EarlySalty/deadlock-live-match-collector/issues.
+Melde Erkennungsname, Collector-Version und SHA-256-Prüfsumme der EXE unter
+https://github.com/EarlySalty/deadlock-live-match-collector/issues.
 Halte deinen Kanalschlüssel geheim.
 
-Einrichtung
+Einrichtung nach Freigabe
 
-1. Öffne den Overlay-Baukasten in deinem Partner-Dashboard. Aktiviere die
-   wechselnden Karten und kopiere die Overlay-URL in eine OBS-Browserquelle.
-2. Erstelle im Baukasten einen Verbindungsschlüssel für deinen Kanal.
-3. Entpacke das ZIP auf deinem Windows-Spielrechner. Starte
-   live-match-collector.exe und füge den Schlüssel im Konsolenfenster ein.
-   Die Eingabe bleibt unsichtbar. Bestätige mit der Eingabetaste.
+1. Öffne den Overlay-Baukasten im Partner-Dashboard, aktiviere die Karten
+   und kopiere die Overlay-URL in eine OBS-Browserquelle.
+2. Erstelle einen Verbindungsschlüssel für deinen Kanal.
+3. Entpacke die ZIP auf deinem Windows-Spielrechner und starte
+   live-match-collector.exe. Gib den Schlüssel im Konsolenfenster ein.
+   Die Eingabe bleibt unsichtbar. Der Schlüssel beginnt mit dlm_ und
+   enthält danach 64 hexadezimale Zeichen.
 4. Lass das Fenster während des Spiels geöffnet. Mit Strg+C beendest du
-   die Übertragung. Beim nächsten Start gibst du den Schlüssel erneut ein.
+   die Übertragung. Erneuere den Schlüssel vor einem Collector-Neustart.
+   Nutze nur eine Collector-Instanz; ein alter Schlüssel wird durch
+   Erneuern ungültig. Bei einem Verbindungskonflikt nicht blind neu senden.
 
-Während du selbst spielst, sendet der Collector die Match-ID, deinen Helden,
-die Spielzeit, deine Kills, Tode und Assists und die Seelen beider Teams
-an den Twitch-Bot der Deutschen Deadlock Community. Die neue Version
-überträgt außerdem den Pausenstatus und – nur wenn das Spiel sie wirklich
-meldet – den Mid-Boss-Zustand und seine nächste Spawnzeit.
-Andere Jungle-Camp-, Urnen- oder Rift-Zeiten werden NICHT geraten.
-Wer deine öffentliche Overlay-URL kennt, kann die aktuellen Werte sehen.
-OBS-Quelle: /twitch/objective-overlay?streamer=DEIN_KANALNAME
+Welche Daten werden übertragen?
 
-Der Verbindungsschlüssel ist ausschließlich für das Windows-Programm.
-Er darf nicht in einer OBS-URL stehen. Erstelle oder erneuere ihn im
-Overlay-Baukasten; beim Erneuern wird der bisherige Schlüssel ungültig.
-Die erweiterte Übertragung funktioniert erst, wenn der Server die
-neue API und Datenbankmigration bereitstellt.
+Der geplante v3-Vertrag sendet deinen Helden und die beobachtete Spielzeit,
+optional den eindeutig erkannten Pausenstatus und nur im normalen Modus
+den vom Spiel gemeldeten Mid-Boss-Zustand bzw. seine nächste Spawnzeit.
+Andere Spawnzeiten werden nicht geraten. Eine zufällige Kennung je
+Programmstart und Ordnungszähler dienen der Abwehr alter Uploads.
+Die tatsächliche Match-ID bleibt nur im Arbeitsspeicher des Collectors.
+Spielerlisten, fremde Helden, Kills, Tode, Assists, Seelen, Inventar,
+Gebäudedaten, andere Objectives und Rohspeicher werden nicht übertragen.
 
-Wenn die Verbindung abreißt, blendet das Overlay die Live-Karte nach kurzer
-Zeit aus. Erstellst du einen neuen Schlüssel, verliert der alte seine Gültigkeit.
+Jeder, der deinen Twitch-Kanalnamen kennt, kann die aktuellen öffentlichen
+Overlay-Werte abfragen. Die Overlay-URL ist kein Geheimnis. Die angezeigten
+Werte können mit öffentlich bekannten Spiel- oder Streamdaten verknüpft
+werden. Sie sind nicht anonym. Der Dienstbetreiber verarbeitet die
+Kanalzuordnung, den letzten Snapshot und interne Ordnungsdaten. Die private
+Dashboard-Statusanzeige ist auf den eigenen Kanal beschränkt.
+
+Die geplante Anzeige blendet unveränderte Daten nach 12 Sekunden aus,
+auch während einer längeren unveränderten Pause. Ein Wechsel des
+Pausenstatus allein verlängert die Anzeige nicht. Das ist keine Löschfrist.
+Die technische Zielvorgabe sieht nach 60 Sekunden ohne frische Beobachtung
+vor, die Sitzung für weitere Uploads derselben Match-Epoche zu schließen
+und den Snapshot anschließend zu löschen. Das ist keine Zusage für den
+Produktionsbetrieb. Die tatsächliche Löschung, Aufbewahrung von Logs und Backups und der
+Datenschutzhinweis müssen vor Veröffentlichung geprüft und freigegeben sein.
+
+Der Verbindungsschlüssel gehört nur in das Windows-Programm, nicht in
+die OBS-URL, in Fehlermeldungen oder in einen öffentlichen Bericht.
+Der Collector benötigt die passende v3-API und Datenbankmigration.
+Bei einer Störung wird nicht auf die alte Upload-API zurückgefallen.
