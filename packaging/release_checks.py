@@ -5,9 +5,9 @@ import subprocess
 import sys
 
 ENDPOINT = "https://deutsche-deadlock-community.de/twitch/api/v3/live-match"
-MAX_BODY_BYTES = 2048
+MAX_BODY_BYTES = 32768
 PREFLIGHT_PAYLOAD = {
-    "schema_version": 2,
+    "schema_version": 3,
     "writer_id": "123e4567-e89b-42d3-a456-426614174000",
     "sequence": 1,
     "match_epoch": 1,
@@ -19,7 +19,7 @@ PREFLIGHT_PAYLOAD = {
 def encode_preflight_payload():
     body = json.dumps(PREFLIGHT_PAYLOAD, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(body) > MAX_BODY_BYTES:
-        raise ValueError("API preflight body exceeds 2048 UTF-8 bytes")
+        raise ValueError(f"API preflight body exceeds {MAX_BODY_BYTES} UTF-8 bytes")
     return body
 
 

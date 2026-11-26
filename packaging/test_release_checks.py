@@ -60,11 +60,11 @@ class PreflightTests(unittest.TestCase):
         self.assertNotIn("Authorization", headers)
         self.assertNotIn("Cookie", headers)
         self.assertEqual(int(headers["Content-Length"]), len(raw))
-        self.assertEqual(MAX_BODY_BYTES, 2048)
-        self.assertLessEqual(len(raw), 2048)
+        self.assertEqual(MAX_BODY_BYTES, 32768)
+        self.assertLessEqual(len(raw), 32768)
         body = json.loads(raw.decode("utf-8"))
         self.assertEqual(body, {
-            "schema_version": 2, "writer_id": "123e4567-e89b-42d3-a456-426614174000",
+            "schema_version": 3, "writer_id": "123e4567-e89b-42d3-a456-426614174000",
             "sequence": 1, "match_epoch": 1, "hero": "Infernus", "game_seconds": 42,
         })
         self.assertIs(type(body["schema_version"]), int)
@@ -93,9 +93,9 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
 
     def test_encoded_byte_limit_fails_before_network(self):
-        with patch.dict(PREFLIGHT_PAYLOAD, {"hero": "ä" * 1024}):
+        with patch.dict(PREFLIGHT_PAYLOAD, {"hero": "ä" * 16384}):
             with patch("release_checks.subprocess.run") as run:
-                with self.assertRaisesRegex(ValueError, "2048 UTF-8 bytes"):
+                with self.assertRaisesRegex(ValueError, "32768 UTF-8 bytes"):
                     preflight(self.url)
                 run.assert_not_called()
 
