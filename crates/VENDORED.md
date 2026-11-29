@@ -84,6 +84,11 @@ reapplied after a refresh.
   clearing it, and `attach_gate` doubles the retry interval per give-up and per failed
   attach of any kind other than "the game is not running", at most
   `MAX_BACKOFF_DOUBLINGS` times, until a read succeeds. `ProcessNotFound` resets it.
+  `ModuleNotFound` and `ProcessGone` while the game is still loading count as "not
+  running yet" for up to `STARTING_PATIENCE` attempts in a row, without backoff, and
+  only then as a failed attach.
+- `deadlock-memory` `process.rs`: `next_scan_address` uses a checked add, so a region
+  end past `u64::MAX` ends the scan.
 - `deadlock-reader` `cache.rs`, `timers.rs`, `supervise.rs`: test and doc durations are
   derived from `DEFAULT_REFRESH` and `DEFAULT_RETRY_INTERVAL` or named test constants
   instead of literals.

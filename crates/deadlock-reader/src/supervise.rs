@@ -164,6 +164,8 @@ pub const DEFAULT_RETRY_INTERVAL: Duration = Duration::from_secs(3);
 /// seconds for as long as the game runs.
 pub const MAX_BACKOFF_DOUBLINGS: u32 = 5;
 
+const STARTING_PATIENCE: u32 = 40;
+
 /// What [`ReaderSupervisor::acquire`] found.
 #[derive(Clone, Debug)]
 pub enum Attached {
@@ -194,6 +196,7 @@ pub struct ReaderSupervisor {
     budget: FailureBudget,
     last_error: Option<String>,
     give_ups: u32,
+    starting: u32,
 }
 
 impl ReaderSupervisor {
@@ -206,6 +209,7 @@ impl ReaderSupervisor {
             budget: FailureBudget::new(DETACH_AFTER_FAILURES),
             last_error: None,
             give_ups: 0,
+            starting: 0,
         }
     }
 
@@ -249,15 +253,32 @@ impl ReaderSupervisor {
                 self.reader = Some(Arc::clone(&r));
                 self.budget.succeeded();
                 self.last_error = None;
+                self.starting = 0;
                 Attached::Fresh(r)
             }
             Err(Error::Memory(deadlock_memory::Error::ProcessNotFound(_))) => {
                 self.last_error = None;
                 self.give_ups = 0;
+                self.starting = 0;
                 Attached::Absent
             }
+            Err(
+                e @ Error::Memory(
+                    deadlock_memory::Error::ModuleNotFound(_)
+                    | deadlock_memory::Error::ProcessGone { .. },
+                ),
+            ) => self.attach_starting(&e),
             Err(e) => self.attach_failed(&e),
         }
+    }
+
+    fn attach_starting(&mut self, error: &Error) -> Attached {
+        self.starting = self.starting.saturating_add(1);
+        if self.starting > STARTING_PATIENCE {
+            return self.attach_failed(error);
+        }
+        self.last_error = None;
+        Attached::Absent
     }
 
     /// An attach that failed for any reason but "the game is not running" backs off like
@@ -438,6 +459,21 @@ mod tests {
         assert_eq!(sup.attach_gate(), interval * (1 << MAX_BACKOFF_DOUBLINGS));
         sup.succeeded();
         assert_eq!(sup.attach_gate(), interval);
+    }
+
+    #[test]
+    fn a_game_that_is_still_loading_neither_backs_off_nor_fails() {
+        let interval = DEFAULT_RETRY_INTERVAL;
+        let mut sup = ReaderSupervisor::new(interval);
+        let loading = Error::from(deadlock_memory::Error::ModuleNotFound("client.dll".into()));
+        let starting = Error::from(deadlock_memory::Error::ProcessGone { pid: 7, os: 5 });
+        for _ in 0..STARTING_PATIENCE / 2 {
+            assert!(matches!(sup.attach_starting(&loading), Attached::Absent));
+            assert!(matches!(sup.attach_starting(&starting), Attached::Absent));
+        }
+        assert_eq!(sup.attach_gate(), interval);
+        assert!(matches!(sup.attach_starting(&loading), Attached::Failed(_)));
+        assert_eq!(sup.attach_gate(), interval * 2);
     }
 
     /// A sleeping loop has to notice a stop at once. It used to, by waking every 50 ms to
