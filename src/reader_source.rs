@@ -129,7 +129,12 @@ pub(crate) fn map(
         playing_seconds: playing_seconds(&s.clock),
         paused: s.paused,
         local_hero_name: local_hero_name(s, heroes),
-        players: s.players.iter().map(|row| player(row, local)).collect(),
+        players: s
+            .players
+            .iter()
+            .filter(|row| row.is_playing() || row.is_spectator)
+            .map(|row| player(row, local))
+            .collect(),
         teams: s
             .teams
             .iter()
@@ -428,6 +433,19 @@ pub(crate) mod tests {
         map(Some(s), &Names)
             .expect("mapping succeeds")
             .expect("sample present")
+    }
+
+    #[test]
+    fn rows_outside_the_playing_teams_are_not_players() {
+        let mut s = live(3);
+        s.players.push(row(0, 3, false));
+        s.players.push(row(4, 4, false));
+        let mut spectator = row(1, 5, false);
+        spectator.is_spectator = true;
+        s.players.push(spectator);
+        let g = mapped(&s);
+        assert_eq!(g.players.len(), 3);
+        assert!(g.players[2].is_spectator);
     }
 
     #[test]

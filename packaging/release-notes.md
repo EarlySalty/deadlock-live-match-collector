@@ -4,8 +4,8 @@ This Windows x64 pre-release fixes the live reader rejecting every real match sa
 
 ## What's new
 
-- Real matches were rejected as incomplete because the game lists an extra non-player row next to the twelve players and reports a player count that does not describe the roster. The reader now ignores spectator rows when bounding the scoreboard and checks the roster by its two equal team sides instead of that count.
-- Diagnostics from 0.4.1 stay in place and now log every listed row, so a future rejection names all rows instead of the first twelve.
+- Real matches were rejected as incomplete because the game lists an extra non-player row next to the twelve players and reports a player count that does not describe the roster. The reader now keeps only rows of the two playing teams and spectators, ignores spectators when bounding the scoreboard and checks the roster by its two equal team sides instead of that count.
+- Diagnostics from 0.4.1 stay in place and now log up to 64 listed rows instead of the first twelve.
 - The read-only process access and schema 3 upload eligibility remain unchanged. Missing game values are not estimated.
 
 ## What's included

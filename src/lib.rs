@@ -865,7 +865,6 @@ mod tests {
     #[test]
     fn expanded_maximum_payload_and_unknown_team_values() {
         let mut s = snapshot();
-        s.expected_player_count = Some(12);
         let base = s.players[1].clone();
         while s.players.len() < 12 {
             s.players.push(base.clone());
@@ -1247,7 +1246,6 @@ mod tests {
             slot: Some(1),
             ..Default::default()
         });
-        s.expected_player_count = Some(3);
         assert!(matches!(observation(&s), Err(Status::Unreadable(_))));
     }
 
@@ -1786,15 +1784,19 @@ mod tests {
             is_spectator: true,
             ..Default::default()
         });
-        assert!(observation(&s).is_ok());
-        assert!(prepare(Some(&s), &mut Writer::new()).is_ok());
+        let body = packet(&s, &mut Writer::new());
+        let rows = body["details"]["scoreboard"].as_array().map(Vec::len);
+        assert_eq!(rows, Some(limits::SCOREBOARD_ROWS));
         s.players.push(PlayerSample {
             team: Some(Team::Enemy),
             slot: Some(1),
             hero_id: Some(13),
             ..Default::default()
         });
-        assert!(matches!(observation(&s), Err(Status::Unreadable(_))));
+        assert!(matches!(
+            prepare(Some(&s), &mut Writer::new()),
+            Err(Status::Unreadable(reason)) if reason.check == "bounded_snapshot"
+        ));
     }
 
     #[test]

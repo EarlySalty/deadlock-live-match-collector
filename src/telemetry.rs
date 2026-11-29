@@ -624,7 +624,7 @@ fn complete_roster(s: &GameSnapshot, player: &PlayerSample) -> Result<(), Diagno
             "Die Aufstellung des Gegnerteams fehlt.".to_owned()
         }));
     }
-    if !(1..=limits::SCOREBOARD_ROWS as u32).contains(&count) || own != enemy {
+    if own != enemy {
         return Err(Diagnostic::new(
             "complete_roster.count",
             "Spielerliste unvollständig",

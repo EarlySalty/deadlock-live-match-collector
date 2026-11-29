@@ -55,7 +55,6 @@ fn wire(s: &GameSnapshot) -> Value {
 #[test]
 fn all_visible_fields_and_limits_survive_serialization() {
     let mut s = snapshot();
-    s.expected_player_count = Some(12);
     while s.players.len() < 12 {
         s.players.push(s.players[1].clone());
     }
