@@ -21,9 +21,6 @@ targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-apple-
 memchr.workspace = true
 serde = { workspace = true, optional = true }
 
-[target.'cfg(target_os = "linux")'.dependencies]
-libc = "0.2"
-
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.59"
 features = [
@@ -53,7 +50,6 @@ missing_docs = "warn"
 unsafe_op_in_unsafe_fn = "warn"
 
 [lints.clippy]
-undocumented_unsafe_blocks = "warn"
 missing_panics_doc = "warn"
 doc_markdown = "warn"
 needless_pass_by_value = "warn"

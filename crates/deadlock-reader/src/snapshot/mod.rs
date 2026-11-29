@@ -35,7 +35,6 @@ use crate::reader::Reader;
 use crate::timers::Timers;
 use crate::tunables::{Tunables, class_in};
 
-// Re-exported so callers need only one import to work with a snapshot.
 pub use deadlock_core::{GameMode, GameState, MatchMode};
 
 /// Base class that declares `m_iTeamNum`, `m_iHealth` and `m_flSimulationTime`.
@@ -70,21 +69,16 @@ const RULES_FIELDS: &[&str] = &[
     "m_tNextMidBossSpawnTime",
     "m_iAmberRejuvCount",
     "m_iSapphireRejuvCount",
-    // read by `snapshot::clock`
     "m_flGameStateStartTime",
     "m_flGameStateEndTime",
     "m_flMatchClockAtLastUpdate",
     "m_nMatchClockUpdateTick",
-    // read by `timers`
     "m_nKothScoringTeam",
     "m_timeKothCashInStarted",
     "m_timeKothScoring",
     "m_timeKothGiveUp",
     "m_nAmberGold",
     "m_nSapphireGold",
-    // Read as a `Vector` off the process rather than out of this buffer, but named here
-    // so the span still reaches it if that ever changes; it sits below
-    // `m_tNextMidBossSpawnTime`, so it widens nothing.
     "m_vKothCashInCurrentLocation",
 ];
 const RULES_PROXY: &str = "C_CitadelGameRulesProxy";
@@ -473,21 +467,13 @@ impl LiveSnapshot {
             )));
         };
 
-        // Every rules field this snapshot touches, read once. These were two dozen
-        // separate cross-process reads against the same object.
         let rules = reader.read_object_spanning(rules, RULES, RULES_FIELDS);
 
         let game_state_raw = rules.u32(RULES, "m_eGameState");
         let match_mode_raw = rules.u32(RULES, "m_eMatchMode");
         let game_mode_raw = rules.u32(RULES, "m_eGameMode");
-        // Zero is the game's "no match", not a match numbered zero. Filtering here rather
-        // than at each call site keeps one rule in one place: the field already meant
-        // "absent" as `None`, and `Some(0)` was a second spelling of the same fact that
-        // every consumer had to know about separately.
         let match_id = rules.u64(RULES, "m_unMatchID").filter(|id| *id != 0);
 
-        // Prefer the name the runtime schema gives, so a game update that renumbers the
-        // enum is reported correctly even before the baked mapping catches up.
         let game_state_schema_name = game_state_raw.and_then(|v| {
             reader
                 .schema()?
@@ -495,14 +481,9 @@ impl LiveSnapshot {
                 .map(str::to_owned)
         });
 
-        // The game names its own enumerators, so a renumbering is detectable rather than
-        // silent. This is the failure that once had a live match reporting `PostGame`:
-        // the values were inferred from string order and were wrong twice over. The
-        // schema name is authoritative; a disagreement means the baked mapping is stale.
         if let (Some(raw), Some(schema_name)) = (game_state_raw, game_state_schema_name.as_deref())
         {
             let baked = GameState::from_raw(raw).name();
-            // Schema enumerators are prefixed, e.g. `EGameState_GameInProgress`.
             if !schema_name.ends_with(baked) {
                 reader.note(Drift::EnumMismatch {
                     class: RULES.to_owned(),
@@ -520,8 +501,6 @@ impl LiveSnapshot {
         );
         let context = detect_context(&survey, match_id, game_mode_raw);
 
-        // Several pause fields exist and it is unclear which a spectating client sees
-        // replicated, so read them all and let PauseState combine them.
         let pause = PauseState {
             game_paused: rules.bool(RULES, "m_bGamePaused"),
             server_paused: rules.bool(RULES, "m_bServerPaused"),
@@ -533,8 +512,6 @@ impl LiveSnapshot {
 
         let street_brawl = read_street_brawl(reader, &rules);
 
-        // The game names its own teams; prefer that over any table of ours. This also
-        // records where each team entity lives, which `summarise_teams` needs.
         let teams = team::read_teams(reader, entities);
 
         let mut snap = LiveSnapshot {
@@ -555,8 +532,6 @@ impl LiveSnapshot {
             expected_player_count: rules.u32(RULES, "m_unExpectedPlayerCount"),
             paused: Some(pause.is_paused()),
             pause,
-            // Cloned because `collect_players` and `collect_objectives` below still
-            // need to borrow it. Two short strings per snapshot.
             team_names: teams.names.clone(),
             game_start_time: rules.f32(RULES, "m_flGameStartTime"),
             midboss_kills: rules.u32(RULES, "m_iMidbossKillCount"),
@@ -570,7 +545,6 @@ impl LiveSnapshot {
                     reader.tunables().max_banned_heroes,
                 )
                 .map(|ids| ids.into_iter().map(HeroId).collect()),
-            // Negative means undecided, which is every tick before the match ends.
             winning_team: rules
                 .i32(RULES, "m_iWinningTeam")
                 .filter(|t| *t > 0)
@@ -595,7 +569,6 @@ impl LiveSnapshot {
         };
         snap.objectives = objective::collect_objectives(reader, entities, &teams.names);
         snap.clock = clock::read_clock(reader, entities, &rules);
-        // After `collect_objectives`, which is where the Midboss's health comes from.
         snap.timers = crate::timers::read_timers(
             reader,
             entities,
@@ -611,7 +584,6 @@ impl LiveSnapshot {
             &snap.objectives,
             (snap.amber_rejuv, snap.sapphire_rejuv),
         );
-        // Last, so it covers every read this build performed rather than a prefix of them.
         snap.drift = reader.drift();
         Ok(Some(snap))
     }
@@ -860,7 +832,6 @@ impl LiveSnapshot {
     /// spawned.
     pub fn current_player(&self) -> Option<&PlayerRow> {
         match self.local_player() {
-            // Playing: you are the subject, even while dead-cam is following a teammate.
             Some(me) if me.is_playing() => Some(me),
             _ => self.observed_player(),
         }
@@ -1092,6 +1063,7 @@ mod tests {
     ///
     /// The internal `Context` check already treated zero as "no match id"; this makes the
     /// public field agree with it.
+    #[cfg(windows)]
     #[test]
     #[ignore = "needs a running deadlock.exe"]
     fn a_hideout_client_reports_no_match_id_rather_than_zero() {

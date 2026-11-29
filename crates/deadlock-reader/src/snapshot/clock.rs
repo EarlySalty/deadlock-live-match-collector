@@ -168,8 +168,6 @@ pub(crate) fn read_clock(
         .filter(|t| t.is_finite())
         .reduce(f32::max);
 
-    // Every field below comes out of the one buffer the snapshot already read, so the
-    // two values shared with `LiveSnapshot` cost nothing to read twice.
     MatchClock {
         game_start_time: rules.f32(RULES, "m_flGameStartTime"),
         now,

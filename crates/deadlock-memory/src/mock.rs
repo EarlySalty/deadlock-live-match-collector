@@ -39,8 +39,6 @@ pub struct MockMemory {
     reads: AtomicUsize,
 }
 
-// Hand-written: `AtomicUsize` is not `Clone`, and a clone should start its own count
-// rather than inherit one taken before the copy.
 impl Clone for MockMemory {
     fn clone(&self) -> Self {
         MockMemory {
@@ -121,7 +119,6 @@ impl MockMemory {
     /// Returns the number of contiguous bytes available from `addr`.
     fn gather(&self, addr: u64, buf: &mut [u8]) -> usize {
         self.reads.fetch_add(1, Ordering::Relaxed);
-        // Find the segment containing `addr`.
         let Some((&base, seg)) = self.segments.range(..=addr).next_back() else {
             return 0;
         };

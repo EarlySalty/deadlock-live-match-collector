@@ -86,8 +86,6 @@ impl Abi {
     pub fn fallback_offset(&self, class: &str, field: &str) -> Option<u32> {
         match self {
             Abi::Win64 => crate::fields::win64_fallback_offset(class, field),
-            // Itanium ABI packs classes differently, so the MSVC table would be actively
-            // wrong here. Better to return nothing and rely on the runtime schema.
             Abi::SysV => None,
         }
     }

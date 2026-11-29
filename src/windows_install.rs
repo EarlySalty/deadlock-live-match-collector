@@ -111,7 +111,6 @@ fn version(path: &Path) -> Option<(u32, u32)> {
         if !(1..=65_536).contains(&size) {
             return None;
         }
-        // aligned storage for the Win32 version structure
         let mut data = vec![0u32; (size as usize).div_ceil(4)];
         if GetFileVersionInfoW(path.as_ptr(), 0, size, data.as_mut_ptr().cast()) == 0 {
             return None;
@@ -188,6 +187,9 @@ unsafe fn same_user(process: HANDLE) -> bool {
     ) != 0
 }
 
+/// The process behind a collector window. Requires the matching window class, the same
+/// user and either a version resource or the collector filename that legacy portable
+/// releases used before they carried version resources.
 unsafe fn collector_process(hwnd: HWND) -> Result<(Handle, PathBuf)> {
     let mut pid = 0;
     GetWindowThreadProcessId(hwnd, &mut pid);
@@ -214,8 +216,6 @@ unsafe fn collector_process(hwnd: HWND) -> Result<(Handle, PathBuf)> {
         .and_then(OsStr::to_str)
         .unwrap_or("")
         .to_ascii_lowercase();
-    // Legacy portable releases (before version resources) used this filename.
-    // A matching class, same user and collector filename are all required.
     if version(&path).is_none()
         && !(name.starts_with("live-match-collector") && name.ends_with(".exe"))
     {
@@ -229,6 +229,8 @@ unsafe fn collector_process(hwnd: HWND) -> Result<(Handle, PathBuf)> {
     Ok((process, path))
 }
 
+/// Stops a running collector through its tray exit command, whose handler joins the
+/// worker and releases the instance guard. Never `TerminateProcess`.
 fn stop_old(id: &str, exit_id: usize) -> Result<Option<PathBuf>> {
     let mut previous = None;
     let start = Instant::now();
@@ -247,8 +249,6 @@ fn stop_old(id: &str, exit_id: usize) -> Result<Option<PathBuf>> {
             let hwnd = FindWindowW(class.as_ptr(), null());
             if !hwnd.is_null() {
                 let (process, path) = collector_process(hwnd)?;
-                // The existing Tray exit handler joins the worker and releases
-                // the instance guard. Never use TerminateProcess.
                 if PostMessageW(hwnd, WM_COMMAND, exit_id, 0) == 0 {
                     return Err("Der laufende Collector konnte nicht beendet werden.");
                 }
@@ -271,8 +271,8 @@ fn stop_old(id: &str, exit_id: usize) -> Result<Option<PathBuf>> {
     }
 }
 
+/// `CopyFileW` keeps alternate data streams, including `Zone.Identifier`.
 fn copy_new(source: &Path, dest: &Path) -> Result<()> {
-    // CopyFileW retains alternate data streams, including Zone.Identifier.
     if unsafe {
         CopyFileW(
             wide(source.as_os_str()).as_ptr(),
@@ -311,8 +311,11 @@ impl Drop for TempFile {
     }
 }
 
-// Return true if the caller should run the ordinary desktop instance. A
-// downloaded executable installs/starts the stable copy and then exits.
+/// Returns true if the caller should run the ordinary desktop instance. A downloaded
+/// executable installs and starts the stable copy and then exits. A legacy HKCU
+/// autostart launch never initiates a silent installation. A failed rollback keeps its
+/// recovery file, and the first migration keeps the old portable file to restore it on
+/// launch failure.
 pub(super) fn prepare(
     id: &str,
     exit_id: usize,
@@ -337,7 +340,6 @@ pub(super) fn prepare(
             return Ok(true);
         }
     }
-    // A legacy HKCU autostart launch must never initiate a silent installation.
     if autostart {
         if existing && version(&target).is_some() {
             Command::new(&target)
@@ -403,11 +405,9 @@ pub(super) fn prepare(
             if move_file(&backup.0, &target, true).is_ok() {
                 let _ = Command::new(previous.as_deref().unwrap_or(&target)).spawn();
             } else {
-                // Retain recovery file if rollback itself fails.
                 std::mem::forget(backup);
             }
         } else {
-            // First migration: retain the old portable file and restore it on launch failure.
             let _ = fs::remove_file(&target);
             if let Some(previous) = previous.as_ref() {
                 let _ = Command::new(previous).spawn();

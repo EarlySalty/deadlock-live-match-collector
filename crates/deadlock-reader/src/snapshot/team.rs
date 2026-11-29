@@ -161,8 +161,6 @@ fn tally(
     };
     for p in players.iter().filter(|p| p.team == Some(team)) {
         s.players = s.players.saturating_add(1);
-        // Saturating throughout: every operand is a number read out of another process,
-        // so a corrupt value must not wrap a total or panic a debug build.
         s.souls = s.souls.saturating_add(p.net_worth.unwrap_or(0));
         s.ability_points = s
             .ability_points
@@ -178,7 +176,6 @@ fn tally(
         s.healing = s.healing.saturating_add(p.healing.unwrap_or(0));
         s.denies = s.denies.saturating_add(p.denies.unwrap_or(0));
 
-        // One missing statistic makes the whole side's totals understated.
         let reported = [
             p.net_worth,
             p.ability_points,
@@ -201,7 +198,6 @@ fn tally(
                 s.structures_alive = s.structures_alive.saturating_add(1);
             }
             StructureState::Destroyed => {}
-            // Counted as neither standing nor lost, which is what the flag reports.
             StructureState::Unknown => s.structures_known = false,
         }
     }
@@ -224,8 +220,6 @@ pub(crate) fn summarise_teams(
             rejuv.1
         };
         let mut s = tally(team, players, objectives, rejuvenators);
-        // The address is already known, so this is one read rather than a scan of every
-        // entity plus a `m_iTeamNum` read per team entity passed.
         s.score = teams
             .instances
             .get(&team)

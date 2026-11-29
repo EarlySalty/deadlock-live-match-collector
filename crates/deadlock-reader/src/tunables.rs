@@ -396,6 +396,7 @@ mod tests {
     ///
     /// The struct's *size* is the stride, which is what makes this a complete check: a
     /// `CUtlVector` of these is packed, so element `n` sits at `n * size`.
+    #[cfg(windows)]
     #[test]
     #[ignore = "needs a running deadlock.exe"]
     fn the_ability_upgrade_layout_matches_the_live_schema() {

@@ -8,13 +8,10 @@
 //! Backends:
 //!
 //! * `process::Process` - Windows, via `ReadProcessMemory` / `VirtualQueryEx`.
-//! * `linux::LinuxProcess` - Linux, via `process_vm_readv` and `/proc/<pid>/maps`. Works
-//!   against the Proton-hosted Windows build too.
 //! * [`crate::mock::MockMemory`] - an in-memory fake, for tests on any platform.
 //!
-//! The first two are not intra-doc links on purpose: each exists on only one platform, so
-//! linking either breaks the doc build on the other. `MockMemory` is unconditional and can
-//! be linked.
+//! `process::Process` is not an intra-doc link because it exists only on Windows.
+//! `MockMemory` is unconditional and can be linked.
 //!
 //! Use [`crate::attach_process`] rather than naming a backend, and the calling code stays
 //! platform-independent.
@@ -199,15 +196,10 @@ pub trait MemoryReader: Send + Sync {
             return Ok(String::new());
         }
         let mut out: Vec<u8> = Vec::with_capacity(STEP.min(max));
-        // One stack buffer for the whole walk; the old code allocated per chunk.
         let mut buf = [0u8; STEP];
         let mut off = 0usize;
         while off < max {
             let want = STEP.min(max - off);
-            // Wrapping: `addr` came from the game and can sit anywhere, including where
-            // a plain `+` overflows - which panics in a debug build and wraps in release.
-            // Clamped because the count is backend-reported and has been seen far larger
-            // than the request; slicing with it unchecked panics.
             let got = self
                 .read_partial(addr.wrapping_add(off as u64), &mut buf[..want])
                 .min(want);
@@ -277,8 +269,6 @@ impl<T: MemoryReader + ?Sized> MemoryReader for std::sync::Arc<T> {
     fn regions(&self) -> Result<Vec<Region>> {
         (**self).regions()
     }
-    // Forwarded rather than left to the default, which would walk the whole address space
-    // instead of using the backend's single-query answer.
     fn region_at(&self, addr: u64) -> Option<Region> {
         (**self).region_at(addr)
     }

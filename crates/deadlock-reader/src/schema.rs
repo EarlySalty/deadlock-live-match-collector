@@ -309,10 +309,6 @@ impl SchemaIndex {
             layout,
         };
 
-        // Gather scopes first so we can control merge order. 2637 class names exist in
-        // BOTH client.dll and server.dll with *different* offsets; since we are reading
-        // a client process, client.dll must win. Walking it first plus keep-first
-        // semantics achieves that.
         let mut scopes = Vec::new();
         for i in 0..count as u64 {
             let scope = match proc.read_ptr(elem(elems, i, 8)) {
@@ -328,7 +324,6 @@ impl SchemaIndex {
 
         for (name, scope) in &scopes {
             index.scopes.push(name.clone());
-            // A single unreadable scope should not abandon the others.
             let _ = index.walk_scope(proc, *scope);
             if index.classes.len() > limits::MAX_CLASSES {
                 break;
@@ -383,8 +378,6 @@ impl SchemaIndex {
     fn walk_scope(&mut self, proc: &dyn MemoryReader, scope: u64) -> Result<()> {
         let l = self.layout;
 
-        // The declared-class table is a bucket array, each bucket holding two chain
-        // heads (committed and uncommitted). Both usually point at the same entry.
         for b in 0..l.bucket_count {
             let bucket = elem(at(scope, l.scope_class_buckets), b, l.bucket_stride);
             for head in [l.bucket_head, l.bucket_head_uncommitted] {
@@ -436,7 +429,6 @@ impl SchemaIndex {
             return Ok(());
         }
 
-        // Immediate base class, for the flattening pass.
         let base = proc
             .read_ptr(at(binding, l.class_base_info))
             .ok()
@@ -523,7 +515,6 @@ impl SchemaIndex {
         else {
             return;
         };
-        // The binding must agree with the type about its own name.
         let ok = proc
             .read_ptr(at(binding, l.enum_name))
             .ok()

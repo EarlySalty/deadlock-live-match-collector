@@ -101,7 +101,6 @@ name = "deadlock-memory"
 version = "0.1.0"
 dependencies = [
  "deadlock-memory",
- "libc",
  "memchr",
  "serde",
  "windows-sys 0.59.0",

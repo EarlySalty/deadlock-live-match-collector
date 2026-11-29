@@ -52,7 +52,6 @@ impl AbilityUpgrade {
             item_id,
             raw,
             unlocked: mask != 0,
-            // Bit 0 is "unlocked", so the points are the remaining set bits.
             points: mask.count_ones().saturating_sub(1),
         }
     }
@@ -176,8 +175,6 @@ fn read_stat_element(
     let (lo, len) = layout.span()?;
     let mut buf = [0u8; MAX_STAT_SPAN];
     let buf = buf.get_mut(..len)?;
-    // Wrapping: `at` came from the game, and a base near the top of the address space
-    // would otherwise panic in a debug build before the read got to report it.
     mem.read_into(at.wrapping_add(lo), buf).ok()?;
     let word = |off: u64| -> Option<[u8; 4]> {
         let start = usize::try_from(off.checked_sub(lo)?).ok()?;
@@ -375,7 +372,6 @@ pub struct PlayerRow {
     /// Maximum health.
     pub max_health: Option<i32>,
 
-    // Extended stats.
     /// `m_iAPNetWorth`, ability points earned.
     pub ability_points: Option<u32>,
     /// Souls from creeps, total.
@@ -529,7 +525,6 @@ pub(crate) fn read_observed_controller(reader: &Reader, entities: &EntitySnapsho
         let svc = reader.field_ptr(pawn, "C_BasePlayerPawn", "m_pObserverServices")?;
         let handle = reader.field_u32(svc, "CPlayer_ObserverServices", "m_hObserverTarget")?;
         let target = entities.by_handle(handle)?;
-        // The target is a pawn; walk back to its controller.
         let ctrl = reader.field_u32(target.instance, PAWN, "m_hController")?;
         Some(entities.by_handle(ctrl)?.instance)
     };
@@ -545,8 +540,6 @@ pub(crate) fn read_observed_controller(reader: &Reader, entities: &EntitySnapsho
         return resolve(pawn.instance);
     }
 
-    // No local controller yet (early in a connect). A lone observer pawn can only be
-    // ours; more than one is ambiguous and we decline to pick.
     let mut observers = entities
         .all()
         .iter()
@@ -569,7 +562,6 @@ pub(crate) fn collect_players(
         .map(|ctrl| read_controller(reader, ctrl.instance, team_names, observed))
         .collect();
     attach_pawn_data(reader, entities, &mut rows);
-    // Spectators last, then by team and slot.
     rows.sort_by_key(|r| {
         (
             r.is_spectator,
@@ -587,35 +579,22 @@ fn read_controller(
     team_names: &HashMap<Team, String>,
     observed: Option<u64>,
 ) -> PlayerRow {
-    // The whole controller in one read; every field below comes out of this buffer
-    // instead of costing its own round trip into the game (~35 syscalls per player
-    // become one). Fields the buffer does not reach fall back to a direct read, so a
-    // missing schema size costs speed only.
     let obj = reader.read_object(base, CONTROLLER);
 
-    // m_PlayerDataGlobal is an embedded struct, not a pointer, so it lives inside
-    // the buffer we just took; `pdg_off` indexes into it and `pdg` is its real
-    // address, still needed for the CUtlVectors that point outside the object.
     let pdg_off = obj.member_off(CONTROLLER, "m_PlayerDataGlobal");
     let pdg = reader.field_addr(base, CONTROLLER, "m_PlayerDataGlobal");
 
-    // Source 2 stores team and lobby slot as bytes at offsets that are not 4-aligned
-    // (m_iTeamNum @ 0x3f3, m_unLobbyPlayerSlot @ 0xc31 in this build). Reading them
-    // as u32 drags in neighbouring fields.
     let team = obj.u8(CONTROLLER, "m_iTeamNum").map(|t| Team(t as u32));
     let is_spectator = team == Some(Team::SPECTATOR);
     let raw_slot = obj.u8(CONTROLLER, "m_unLobbyPlayerSlot").map(u32::from);
 
     let steam_id = obj.u64(CONTROLLER, "m_steamID");
-    // m_iszPlayerName is an inline char array like m_szTeamname, not a pointer.
     let name = obj
         .cstr(BASE_CONTROLLER, "m_iszPlayerName", MAX_NAME)
         .filter(|s| !s.is_empty());
 
     let mut row = PlayerRow {
         controller: base,
-        // A spectator's slot field is not a lobby slot: it reads as 1 and collides
-        // with the first Amber player. Suppress it rather than report a duplicate.
         slot: if is_spectator { None } else { raw_slot },
         team,
         team_name: team.and_then(|t| team_names.get(&t).cloned()),
@@ -652,7 +631,6 @@ fn read_player_data_global(
     let tunables = reader.tunables();
     row.hero_id = obj.u32_at(at, PDG, "m_nHeroID").map(HeroId);
     row.level_raw = obj.u32_at(at, PDG, "m_iLevel");
-    // m_iLevel reads one higher than the level the game displays.
     row.level = row.level_raw.map(|v| v.saturating_sub(1));
     row.net_worth = obj.u32_at(at, PDG, "m_iGoldNetWorth");
     row.kills = obj.u32_at(at, PDG, "m_iPlayerKills");
@@ -664,8 +642,6 @@ fn read_player_data_global(
     row.objective_damage = obj.u32_at(at, PDG, "m_iObjectiveDamage");
     row.healing = obj.u32_at(at, PDG, "m_iHeroHealing");
 
-    // Extended stats. Bools sit at unaligned byte offsets (0x80..0x83), so they
-    // must be read as u8; a u32 read there pulls in three neighbours.
     row.ability_points = obj.u32_at(at, PDG, "m_iAPNetWorth");
     row.creep_souls = obj.u32_at(at, PDG, "m_iCreepGold");
     row.secured_souls = obj.u32_at(at, PDG, "m_iCreepGoldAirOrb");
@@ -768,7 +744,6 @@ fn read_bonus_counters(reader: &Reader, pdg: u64) -> Option<BonusCounters> {
 /// handle lookup per controller.
 fn attach_pawn_data(reader: &Reader, entities: &EntitySnapshot, rows: &mut [PlayerRow]) {
     for pawn in entities.of_class(PAWN) {
-        // Controller handle and both health fields out of one read.
         let obj = reader.read_object(pawn.instance, PAWN);
         let handle = match obj.u32(PAWN, "m_hController") {
             Some(h) => h,
@@ -997,10 +972,10 @@ mod tests {
     #[test]
     fn decodes_observed_upgrade_values() {
         let cases = [
-            (0x0003_0001u32, true, 1), // Power Slash, 1 point
-            (0x0007_0001, true, 2),    // Flying Slash, 2 points
-            (0x0001_0001, true, 0),    // Crimson Slash, unlocked, 0 points
-            (0x0000_0001, false, 0),   // ultimate, not learned
+            (0x0003_0001u32, true, 1),
+            (0x0007_0001, true, 2),
+            (0x0001_0001, true, 0),
+            (0x0000_0001, false, 0),
         ];
         for (raw, unlocked, points) in cases {
             let a = AbilityUpgrade::from_raw(42, raw);

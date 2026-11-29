@@ -126,7 +126,6 @@ fn load_key() -> Result<Option<Zeroizing<String>>, ()> {
         let result = if c.CredentialBlobSize == 68 && !c.CredentialBlob.is_null() {
             let bytes = std::slice::from_raw_parts(c.CredentialBlob, 68);
             let result = secret::validate(bytes).map(Some).map_err(|_| ());
-            // Credential Manager allocated this writable buffer.
             std::slice::from_raw_parts_mut(c.CredentialBlob, 68).fill(0);
             result
         } else {
@@ -253,7 +252,6 @@ fn worker(
             Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        // Drain queued commands before another poll.
         while let Ok(command) = rx.try_recv() {
             match command {
                 Command::Key(next_generation, key) => {
@@ -338,12 +336,10 @@ fn control(
         hwnd
     }
 }
-// COLORREF uses BGR byte order. Distinct neutral layers, with gold reserved
-// for primary actions and brand/icon accents.
-const BG: u32 = 0x171616; // #161617
-const CARD: u32 = 0x282626; // #262628
-const STATUS_CARD: u32 = 0x2d2a2a; // #2a2a2d
-const GOLD: u32 = 0x5ea1c7; // #c7a15e
+const BG: u32 = 0x171616;
+const CARD: u32 = 0x282626;
+const STATUS_CARD: u32 = 0x2d2a2a;
+const GOLD: u32 = 0x5ea1c7;
 const FG: u32 = 0xf5f5f5;
 const MUTED: u32 = 0xd5d3d2;
 const FIELD: u32 = 0x211f1f;
@@ -428,8 +424,6 @@ unsafe fn apply_control_layout(child: HWND, bounds: (i32, i32, i32, i32), id: us
     SendMessageW(child, WM_SETFONT, hfont as usize, 1);
     let mut r = scaled_rect(bounds, dpi);
     if id == EDIT {
-        // Single-line EDIT ignores EM_SETRECT. Center its native text line inside
-        // the painted field instead; preserve password masking and edit semantics.
         let dc = GetDC(child);
         if !dc.is_null() {
             let old = SelectObject(dc, hfont);
@@ -708,7 +702,6 @@ impl Surface<'_> {
             if let Some(width) = v.text_width(label, scale(size, dpi), weight) {
                 return width;
             }
-            // Do not issue GDI calls into an active Direct2D surface.
             return scale(size, dpi) * (label.len() as i32);
         }
         if let Some(width) = Canvas::new(self.dc).and_then(|canvas| {
@@ -752,7 +745,6 @@ impl Surface<'_> {
         }
     }
 }
-// Debugger-only, no files, network, user data or key contents.
 fn report_renderer(flag: u8, message: &str) {
     RENDER_REPORTED.with(|reported| {
         if reported.get() & flag == 0 {
@@ -776,8 +768,6 @@ fn render_surface(dc: HDC, r: RECT, mut draw: impl FnMut(&Surface<'_>)) {
             return;
         }
     }
-    // Device lost or unsupported target: redraw the entire frame with the
-    // proven 0.2.5 grayscale fallback, never leave a partially drawn control.
     report_renderer(
         2,
         "Direct2D unavailable: complete frame uses GDI+/GDI fallback",
@@ -925,7 +915,6 @@ unsafe fn draw_button(item: &DRAWITEMSTRUCT) {
                     sc(8),
                     measured_width,
                 );
-                // Keep the version/update group aligned with the card and logo edge.
                 let shift = if id == updates::CHECK {
                     r.left + sc(8) - icon_left
                 } else {
@@ -1149,8 +1138,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             let dc = buffer.as_ref().map_or(target, Buffer::dc);
             render_surface(dc, r, |surface| {
                 surface.fill(r, BG);
-                // Native-style caption and full-width status bar. Draw separators
-                // at integer device-pixel edges, not scaled one-DIP strokes.
                 let cap = scale(CAPTION_H, dpi);
                 let foot = scale(FOOT_BOUNDS.1, dpi);
                 surface.fill(
@@ -1208,7 +1195,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                         surface.outlined(card, color, CARD_BORDER, scale(20, dpi), 1);
                     }
                 }
-                // Visible single physical pixel frame, independent of DWM support.
                 for edge in [
                     RECT {
                         left: 0,
@@ -1615,9 +1601,9 @@ unsafe fn desktop(startup: bool) -> Result<(), &'static str> {
         hwnd,
         34,
         (&FRAME as *const u32).cast(),
-        4, // DWMWA_BORDER_COLOR
+        4,
     );
-    let corners: i32 = 3; // DWMWCP_ROUNDSMALL
+    let corners: i32 = 3;
     windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
         hwnd,
         33,
@@ -1639,7 +1625,6 @@ unsafe fn desktop(startup: bool) -> Result<(), &'static str> {
         }
         child
     };
-    // Caption text is painted by the parent (so this area remains draggable).
     let minimize = button("Minimieren", MINIMIZE, MINIMIZE_BOUNDS);
     let close = button("Schließen (Infobereich)", CLOSE_WINDOW, CLOSE_BOUNDS);
     let brand = label("DEUTSCHE DEADLOCK COMMUNITY", BRAND, BRAND_BOUNDS);

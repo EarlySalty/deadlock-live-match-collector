@@ -215,31 +215,16 @@ pub(crate) fn collect_objectives(
     let mut out = Vec::new();
     for e in entities.all() {
         let class = e.best_name();
-        // Structures only. A live match holds several hundred troopers and neutral
-        // creeps, which would bury the ~20 things anyone means by "objectives".
         if !is_structure_class(class) {
             continue;
         }
         let Some(kind) = ObjectiveKind::from_class(class) else {
             continue;
         };
-        // One read covers every field below. The highest of them, `m_bDestroyed` at
-        // 0xf00, still sits inside the 4 KiB this pulls, and anything past it would fall
-        // back to a live read rather than read wrong.
         let obj = reader.read_object(e.instance, class);
         let team = obj.u8(BASE_ENTITY, "m_iTeamNum").map(|t| Team(t as u32));
         let health = obj.i32(BASE_ENTITY, "m_iHealth");
-        // Look m_bDestroyed up on the entity's own class, the way m_iLane is: one of the
-        // six structure classes declares it, and asking a class that lacks it has to miss
-        // rather than resolve to whatever sits at that offset.
-        //
-        // That class also networks `m_bActive` and `m_bFinal`. Neither is consulted,
-        // because what they mean for a shrine that stands but is inactive is not
-        // established.
         let destroyed = obj.bool(class, "m_bDestroyed");
-        // m_lifeState is C_BaseEntity's, so every structure carries one - as long as the
-        // runtime schema is in play. There is no baked fallback offset for it, so a
-        // reader running on the offset table alone falls through to health.
         let life_state = obj.u8(BASE_ENTITY, "m_lifeState");
         out.push(Objective {
             kind,
@@ -249,8 +234,6 @@ pub(crate) fn collect_objectives(
             team,
             health,
             max_health: obj.i32(BASE_ENTITY, "m_iMaxHealth"),
-            // Look m_iLane up on the entity's own class: only some objective types
-            // declare or inherit it, and asking a class that lacks it yields garbage.
             lane: obj.i32(class, "m_iLane"),
             state: structure_state(destroyed, life_state, health),
         });
@@ -359,6 +342,7 @@ mod tests {
     /// Checks the mapping's own list rather than a copy of it, so a class added to
     /// `ObjectiveKind::from_class` without being added here cannot pass by being
     /// forgotten.
+    #[cfg(windows)]
     #[test]
     #[ignore = "needs a running deadlock.exe"]
     fn every_objective_class_is_a_class_the_client_declares() {

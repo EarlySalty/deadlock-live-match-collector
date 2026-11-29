@@ -72,21 +72,16 @@ impl Pattern {
             return None;
         }
 
-        // Anchor on the first fixed byte and let `memchr` find its occurrences.
-        // Attaching runs three of these over the whole ~100 MiB client image, so a
-        // byte-at-a-time scan here dominates attach latency.
         let anchor = self.mask.iter().position(|m| *m);
         match anchor {
             Some(a) => {
                 let want = self.bytes[a];
-                // Candidate anchors sit at `i + a`, so search from there and map back.
                 let from = start + a;
                 if from >= hay.len() {
                     return None;
                 }
                 for r in memchr::memchr_iter(want, &hay[from..]) {
                     let i = start + r;
-                    // Hits arrive in order, so the first one past the end ends the search.
                     if i > last {
                         return None;
                     }
@@ -96,7 +91,6 @@ impl Pattern {
                 }
                 None
             }
-            // All-wildcard pattern: matches immediately.
             None => (start <= last).then_some(start),
         }
     }
@@ -143,12 +137,9 @@ pub fn resolve_rip(
     module_base: u64,
     match_off: usize,
 ) -> Result<u64> {
-    // Saturating: `match_off` comes from a scan of the target's own image.
     let lo = match_off.saturating_add(desc.disp_off);
     let hi = lo.saturating_add(4);
     if hi > image.len() {
-        // Not `SignatureNotFound`. The pattern *was* found; the image is too short to hold
-        // the displacement it points at, which is a different problem with a different fix.
         return Err(Error::SignatureTruncated {
             name: desc.name,
             needs: hi,

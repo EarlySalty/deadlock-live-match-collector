@@ -466,8 +466,6 @@ const KOTH_STATE: &str = "TeamKothState_t";
 /// image, so the elements are whatever happens to sit there; `is_plausible` is what stops
 /// that reaching a consumer. See [`TeamKothState`].
 fn read_koth_states(reader: &Reader, rules: &crate::reader::Object<'_>) -> Vec<TeamKothState> {
-    // Stride is the element's declared class size, the same rule every other strided
-    // vector here follows.
     let Some(stride) = reader.class_size(KOTH_STATE).map(u64::from) else {
         return Vec::new();
     };
@@ -547,8 +545,6 @@ pub(crate) fn read_timers(
     let midboss = ObjectiveTimer {
         present: Some(midboss_count > 0),
         count: Some(midboss_count),
-        // m_tNextMidBossSpawnTime is an absolute engine time, so it is compared against
-        // `now` (raw simulation time), not against match_time.
         next_spawn_in: if midboss_count > 0 {
             None
         } else {
@@ -560,10 +556,6 @@ pub(crate) fn read_timers(
         source: TimerSource::Game,
     };
 
-    // Health comes off the objective list rather than a second read of the same entity:
-    // `collect_objectives` has already pulled `m_iHealth` and `m_iMaxHealth` off the live
-    // `C_NPC_MidBoss`, and re-reading it would cost another object fetch per tick to
-    // arrive at the same two numbers.
     let midboss_state = objectives
         .iter()
         .find(|o| class_in(&tunables.midboss_classes, &o.class))
@@ -574,8 +566,6 @@ pub(crate) fn read_timers(
         .unwrap_or_default();
 
     let bridge_buffs = ObjectiveTimer {
-        // Derived, not read: crates come round on a fixed cadence measured against the
-        // match clock.
         next_spawn_in: clock
             .playing_seconds()
             .map(|t| next_bridge_buff_in(t, tunables.bridge_buff_period)),
@@ -595,15 +585,11 @@ pub(crate) fn read_timers(
         give_up_at: rules.f32(RULES, "m_timeKothGiveUp"),
         amber_gold: rules.i32(RULES, "m_nAmberGold"),
         sapphire_gold: rules.i32(RULES, "m_nSapphireGold"),
-        // The origin is the unset value, not a point at world zero: the Hideout returns
-        // exactly [0, 0, 0] with no rift anywhere. Shared with the Urn below so the two
-        // cannot come to disagree about what "unset" looks like.
         cash_in_location: usable_location(reader.field_vec3(
             rules.base(),
             RULES,
             "m_vKothCashInCurrentLocation",
         )),
-        // Off the entity, so there is nothing to read unless the point exists.
         cash_in_enable_state: entities
             .first_of_class(KOTH_CASH_IN)
             .and_then(|e| reader.field_i32(e.instance, KOTH_CASH_IN, "m_nEnableState")),
@@ -615,8 +601,6 @@ pub(crate) fn read_timers(
     Timers {
         match_time: clock.playing_seconds(),
         midboss: Some(midboss),
-        // The rift has no client-visible spawn time, so presence is the whole of what
-        // this row can say; the contest state below carries the rest.
         rift: Some(ObjectiveTimer::rift(cash_in_count)),
         urn: Some(ObjectiveTimer::observed_only(count(&tunables.urn_classes))),
         bridge_buffs: Some(bridge_buffs),
@@ -978,6 +962,7 @@ mod tests {
     ///
     /// This asserts the clock is present and moving rather than any particular value, since
     /// the value depends on how long the client has been open.
+    #[cfg(windows)]
     #[test]
     #[ignore = "needs a running deadlock.exe"]
     fn the_hideout_holds_a_match_clock_that_runs() {

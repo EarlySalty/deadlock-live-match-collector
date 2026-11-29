@@ -84,7 +84,6 @@ fn net_image_without_remote(ping: u32, flow: &[(u32, u32)]) -> Vec<u8> {
     let mut img = vec![0xCCu8; NET_SIZE];
 
     let mut p = bytes(PING_GETTER);
-    // The `jz rel32` operand and some filler, then `mov eax,[rdi+disp32]; test eax,eax; js`.
     p.extend_from_slice(&[0x9C, 0x00, 0x00, 0x00, 0x90, 0x90, 0x90, 0x90]);
     p.extend_from_slice(&[0x8B, 0x87]);
     p.extend_from_slice(&ping.to_le_bytes());

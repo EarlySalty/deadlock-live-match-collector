@@ -100,7 +100,6 @@ pub fn parse_maps(text: &str) -> Vec<MapEntry> {
         let Some(offset) = parts.next() else { continue };
         let Some(_dev) = parts.next() else { continue };
         let Some(inode) = parts.next() else { continue };
-        // The path field is space-padded and may itself contain spaces.
         let path = parts.next().map(str::trim).filter(|s| !s.is_empty());
 
         let Some((lo, hi)) = range.split_once('-') else {

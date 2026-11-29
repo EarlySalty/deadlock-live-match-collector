@@ -78,11 +78,9 @@ pub const DEFAULT_REFRESH: Duration = Duration::from_millis(100);
 /// validation cheap. A class missing here does not corrupt data (the entity is just
 /// absent until the next full walk), but it does mean silently missing information.
 const PINNED_CLASSES: &[&str] = &[
-    // Players and the camera.
     "CCitadelPlayerController",
     "C_CitadelPlayerPawn",
     "C_CitadelObserverPawn",
-    // Match state.
     "C_CitadelGameRulesProxy",
     "C_CitadelTeam",
 ];
@@ -192,17 +190,9 @@ impl SnapshotCache {
         let Some(pinned) = &self.pinned else {
             return false;
         };
-        // An empty pinned set validates trivially - `all()` over nothing is `true` - so
-        // caching one would hold "there is nothing here" for the whole refresh window.
-        // A walk that pinned nothing is not a cheap answer, it is a walk that found no
-        // players, no teams and no structures, which in a live match means it failed:
-        // a truncated chunk-table read gives exactly this. Re-walking is the only way to
-        // find out, and it is also what makes a match starting show up promptly.
         if pinned.is_empty() {
             return false;
         }
-        // Nothing is ever within a zero-length window, which is what turns the cache
-        // off: `every(Duration::ZERO)` re-walks on every tick.
         if !self.walked_at.is_some_and(|t| t.elapsed() < self.refresh) {
             return false;
         }
@@ -219,7 +209,6 @@ impl SnapshotCache {
 
     /// Keep the entities a snapshot reads and drop the rest.
     pub(crate) fn store(&mut self, full: &EntitySnapshot, tunables: &Tunables) {
-        // Built once for the whole walk rather than re-derived per entity.
         let pins = PinSet::new(tunables);
         let kept: Vec<Entity> = full
             .all()

@@ -6,13 +6,14 @@ const MAX_INPUT: usize = 128;
 const UNREADABLE: &str = "Der Verbindungsschlüssel konnte nicht gelesen werden.";
 const INVALID: &str = "Der Verbindungsschlüssel hat ein ungültiges Format.";
 
+/// Reads one key, bounding total input work (editing keys included) as well as the
+/// retained bytes. Keys are ASCII; non-ASCII input is rejected, never silently dropped.
 fn read_key(
     mut next: impl FnMut() -> io::Result<Option<u8>>,
     terminal: bool,
 ) -> Result<Zeroizing<String>, &'static str> {
     let mut input = Zeroizing::new([0u8; MAX_INPUT]);
     let mut len = 0;
-    // Bound total input work as well as retained bytes, including editing keys.
     for _ in 0..MAX_INPUT * 4 {
         let Some(byte) = next().map_err(|_| UNREADABLE)? else {
             if terminal || len == 0 {
@@ -75,13 +76,15 @@ pub fn read_token() -> Result<Zeroizing<String>, &'static str> {
     result
 }
 
+/// Raw-mode terminal read. `tcgetattr` initialises the `termios` on success, the
+/// descriptor stays open until the restore guard drops, and the guard restores the
+/// original mode on every exit path.
 #[cfg(unix)]
 fn console_key() -> Result<Zeroizing<String>, &'static str> {
     use std::os::fd::{AsRawFd, RawFd};
     struct Restore(RawFd, libc::termios);
     impl Drop for Restore {
         fn drop(&mut self) {
-            // SAFETY: descriptor remains open until after this guard drops.
             unsafe {
                 libc::tcsetattr(self.0, libc::TCSAFLUSH, &self.1);
             }
@@ -90,7 +93,6 @@ fn console_key() -> Result<Zeroizing<String>, &'static str> {
     let mut tty = std::fs::File::open("/dev/tty").map_err(|_| UNREADABLE)?;
     let fd = tty.as_raw_fd();
     let mut original = std::mem::MaybeUninit::<libc::termios>::uninit();
-    // SAFETY: tcgetattr initializes the structure on success.
     if unsafe { libc::tcgetattr(fd, original.as_mut_ptr()) } != 0 {
         return Err(UNREADABLE);
     }
@@ -100,7 +102,6 @@ fn console_key() -> Result<Zeroizing<String>, &'static str> {
     mode.c_lflag &= !(libc::ECHO | libc::ECHONL | libc::ICANON | libc::ISIG);
     mode.c_cc[libc::VMIN] = 1;
     mode.c_cc[libc::VTIME] = 0;
-    // SAFETY: valid terminal descriptor and initialized termios.
     if unsafe { libc::tcsetattr(fd, libc::TCSAFLUSH, &mode) } != 0 {
         return Err(UNREADABLE);
     }
@@ -108,6 +109,8 @@ fn console_key() -> Result<Zeroizing<String>, &'static str> {
     read_key(|| next_byte(&mut tty), true)
 }
 
+/// Console read of single UTF-16 units. Only the current process's own console is
+/// queried or modified; its handle is borrowed and never closed by the guard.
 #[cfg(windows)]
 fn console_key() -> Result<Zeroizing<String>, &'static str> {
     use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
@@ -115,14 +118,12 @@ fn console_key() -> Result<Zeroizing<String>, &'static str> {
     struct Restore(HANDLE, u32);
     impl Drop for Restore {
         fn drop(&mut self) {
-            // SAFETY: borrowed process console handle, never closed by this guard.
             unsafe {
                 FlushConsoleInputBuffer(self.0);
                 SetConsoleMode(self.0, self.1);
             }
         }
     }
-    // SAFETY: only queries/modifies the current process's own console.
     let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
     if handle.is_null() || handle == INVALID_HANDLE_VALUE {
         return Err(UNREADABLE);
@@ -141,7 +142,6 @@ fn console_key() -> Result<Zeroizing<String>, &'static str> {
         || {
             let mut unit = Zeroizing::new([0u16; 1]);
             let mut count = 0;
-            // SAFETY: one UTF-16 code unit, valid buffer and count pointer.
             if unsafe {
                 ReadConsoleW(
                     handle,
@@ -157,7 +157,6 @@ fn console_key() -> Result<Zeroizing<String>, &'static str> {
             if count == 0 {
                 return Ok(None);
             }
-            // Keys are ASCII; never silently remove or replace non-ASCII input.
             if unit[0] > 127 {
                 return Err(io::ErrorKind::InvalidData.into());
             }

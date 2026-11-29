@@ -381,7 +381,6 @@ pub fn has_backdoor_protection(modifiers: &[Modifier]) -> bool {
 /// are the runtime classes rather than anything transcribed.
 pub fn classify(class: &str) -> Option<CrowdControl> {
     Some(match class {
-        // The base classes, which every generic application goes through.
         "CCitadel_Modifier_Stunned"
         | "CCitadel_Modifier_CatapultStun"
         | "CCitadel_Modifier_Delayed_Stun"
@@ -756,12 +755,12 @@ mod tests {
     fn a_name_that_is_not_a_plain_class_is_refused_rather_than_half_parsed() {
         for bad in [
             "",
-            "CCitadel_Modifier_Stunned",     // undecorated
-            ".?AVCCitadel_Modifier_Stunned", // no terminator
-            "CCitadel_Modifier_Stunned@@",   // no prefix
-            ".?AV@@",                        // empty body
-            ".?AVNested@Namespace@@",        // namespaced
-            ".?AWEnumType@@",                // an enum, not a class
+            "CCitadel_Modifier_Stunned",
+            ".?AVCCitadel_Modifier_Stunned",
+            "CCitadel_Modifier_Stunned@@",
+            ".?AV@@",
+            ".?AVNested@Namespace@@",
+            ".?AWEnumType@@",
         ] {
             assert_eq!(demangle(bad), None, "{bad:?} should not demangle");
         }

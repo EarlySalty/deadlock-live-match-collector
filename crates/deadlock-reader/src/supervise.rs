@@ -245,8 +245,6 @@ impl ReaderSupervisor {
                 self.last_error = None;
                 Attached::Fresh(r)
             }
-            // Not running is the ordinary state, and saying so every retry would drown
-            // out the reasons that are worth acting on.
             Err(Error::Memory(deadlock_memory::Error::ProcessNotFound(_))) => {
                 self.last_error = None;
                 Attached::Absent
@@ -293,14 +291,14 @@ impl ReaderSupervisor {
     }
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(windows)]
 fn attach() -> Result<Reader> {
     Reader::attach()
 }
 
 /// Without a platform backend there is nothing to attach to. `with_reader` still works,
 /// which is what the mock-backed tests use.
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(windows))]
 fn attach() -> Result<Reader> {
     Err(deadlock_memory::Error::Unsupported(
         "no process backend; use ReaderSupervisor::with_reader",

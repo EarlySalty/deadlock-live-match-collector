@@ -128,7 +128,6 @@ impl EntityLayout {
                 "chunk_shift and identity_stride imply an implausible chunk size",
             ));
         }
-        // Every offset the walk reads has to sit inside one record.
         for off in [
             self.identity_instance,
             self.identity_class,
@@ -251,9 +250,6 @@ impl NameCache {
         if let Some(s) = self.by_ptr.get(&ptr) {
             return Arc::clone(s);
         }
-        // Only a successful read is memoised. Caching a failure would pin an empty name
-        // for this pointer for the life of the cache, and `of_class` would stop matching
-        // those entities in every later snapshot.
         let Ok(name) = proc.read_cstr(ptr, 96) else {
             return Arc::clone(&self.empty);
         };
@@ -283,7 +279,6 @@ impl NameCache {
             .and_then(|i| proc.read_ptr(i + layout.class_info_name).ok())
             .filter(|&p| p != 0)
             .and_then(|p| proc.read_cstr(p, 96).ok());
-        // As in `designer`: a failed hop is transient, a memoised empty name is forever.
         let Some(name) = read else {
             return Arc::clone(&self.empty);
         };
@@ -313,8 +308,6 @@ pub struct EntitySnapshot {
 fn index_by_class(entities: &[Entity]) -> HashMap<Arc<str>, Vec<usize>> {
     let mut by_class: HashMap<Arc<str>, Vec<usize>> = HashMap::new();
     for (i, e) in entities.iter().enumerate() {
-        // `best_name` prefers the class name and falls back to the designer name; take
-        // the `Arc` for whichever it chose rather than allocating a fresh key.
         let key = if e.class_name.is_empty() {
             Arc::clone(&e.designer_name)
         } else {
@@ -346,9 +339,6 @@ impl EntitySnapshot {
         names: &mut NameCache,
         hint: usize,
     ) -> Result<Self> {
-        // `walk` and `walk_cached` take a caller-supplied layout whose fields are all
-        // `pub`, and everything below trusts these numbers: `1 << chunk_shift` shifts,
-        // `got / stride` divides, and `per_chunk * stride` sizes an allocation.
         layout.validate()?;
 
         let system = proc.read_ptr(globals.entity_system).unwrap_or(0);
@@ -360,13 +350,9 @@ impl EntitySnapshot {
         let chunk_count = layout.max_entities.div_ceil(per_chunk);
         let stride = layout.identity_stride as usize;
 
-        // Sized from the previous walk. Both of these were regrowing from empty every
-        // tick, which is thousands of reallocations a second at a useful poll rate.
         let mut entities = Vec::with_capacity(hint);
         let mut by_index = HashMap::with_capacity(hint);
 
-        // One read per chunk instead of several per slot. A chunk is 512 * 0x70 = 35 KiB,
-        // so this turns ~30k round trips into a few dozen.
         let mut buf = vec![0u8; per_chunk as usize * stride];
         let le_u64 = |b: &[u8], at: usize| -> u64 {
             u64::from_le_bytes(b[at..at + 8].try_into().unwrap_or([0; 8]))
@@ -375,7 +361,6 @@ impl EntitySnapshot {
             u32::from_le_bytes(b[at..at + 4].try_into().unwrap_or([0; 4]))
         };
 
-        // The chunk table is 64 pointers; fetch it in one read rather than 64.
         let mut table = vec![0u8; chunk_count as usize * layout.chunk_table_stride as usize];
         let table_got = proc.read_partial(system + layout.chunk_table_base, &mut table);
 
@@ -600,6 +585,7 @@ mod tests {
     ///
     /// An entity with no designer name is normal - `C_CitadelTeam` has none - so this
     /// asserts a floor rather than universality.
+    #[cfg(windows)]
     #[test]
     #[ignore = "needs a running deadlock.exe"]
     fn designer_names_come_from_the_right_offset() {

@@ -66,25 +66,19 @@ fn synthetic_client(base: u64) -> MockMemory {
 
     const SIZE: usize = 0x4000;
     let mut image = vec![0xCCu8; SIZE];
-    // Real PE magic, so ABI detection is exercised rather than falling back to the
-    // module name.
     image[0] = 0x4D;
     image[1] = 0x5A;
 
-    // Lay each signature down at a known offset, with a displacement chosen so the
-    // resolved global lands inside the image.
     let mut at = 0x100usize;
     let mut targets = Vec::new();
     for d in SIGNATURES {
         let pat = Pattern::parse(d.pattern).unwrap();
-        // Concrete bytes for the pattern: fixed bytes as-is, wildcards as zero.
         let mut bytes = vec![0u8; pat.len()];
         for (i, tok) in d.pattern.split_whitespace().enumerate() {
             if tok != "??" && tok != "?" {
                 bytes[i] = u8::from_str_radix(tok, 16).unwrap();
             }
         }
-        // Aim the reference at a scratch slot late in the image.
         let want = 0x3000u64 + targets.len() as u64 * 8;
         let next = (at + d.instr_len) as u64;
         let disp = (want as i64 - next as i64) as i32;
@@ -161,7 +155,7 @@ fn signature_scan_failure_is_reported_cleanly() {
     let base = 0x2000_0000u64;
     let mut m = MockMemory::new(1);
     m.add_module("client.dll", base, 0x1000);
-    m.write(base, &vec![0u8; 0x1000]); // no signatures present
+    m.write(base, &vec![0u8; 0x1000]);
     let err = Reader::with_memory(Arc::new(m), "client.dll").unwrap_err();
     assert!(
         matches!(
@@ -306,8 +300,6 @@ fn name_cache_collapses_repeated_string_reads() {
     let after_second = mem.reads.load(std::sync::atomic::Ordering::Relaxed);
 
     assert_eq!(second.len(), 64);
-    // 64 entities sharing one class and one designer string: the warm walk must not
-    // re-read any strings, only the globals and the chunk itself.
     assert!(
         after_second < after_first,
         "cache did not help: {after_first} -> {after_second}"
@@ -321,8 +313,8 @@ fn name_cache_collapses_repeated_string_reads() {
 #[test]
 fn schema_walk_rejects_a_bogus_layout_instead_of_returning_garbage() {
     let mut m = MockMemory::new(1);
-    m.write_u64(0x1000, 0x2000); // schema system pointer
-    m.write(0x2000, &vec![0u8; 0x800]); // all zeroes: no type scopes
+    m.write_u64(0x1000, 0x2000);
+    m.write(0x2000, &vec![0u8; 0x800]);
 
     let err =
         deadlock_reader::schema::SchemaIndex::walk(&m, 0x1000, SchemaLayout::DEADLOCK).unwrap_err();

@@ -13,7 +13,7 @@ use crate::netchan::{self, NetChanAnchors, NetChanError, NetChanStats, NetConnec
 use crate::schema::{SchemaIndex, SchemaLayout};
 use crate::snapshot::{LiveSnapshot, LiveState, Loading};
 use crate::tunables::Tunables;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(windows)]
 use crate::{CLIENT_MODULE, DEADLOCK_PROCESS};
 use deadlock_memory::mem::{MemoryReader, Module};
 
@@ -45,7 +45,6 @@ enum Fallback {
 fn fallback_key(kind: Fallback, class: &str, field: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    // `Hash for str` terminates each string, so `("ab", "c")` and `("a", "bc")` differ.
     (kind == Fallback::Refused).hash(&mut h);
     class.hash(&mut h);
     field.hash(&mut h);
@@ -123,37 +122,11 @@ impl Reader {
         Self::attach_named(DEADLOCK_PROCESS, CLIENT_MODULE)
     }
 
-    /// Attach to the game, trying Proton first and then a native build.
-    ///
-    /// Proton is checked first because it is what ships today: the Windows `deadlock.exe`
-    /// hosted by Wine, with the real PE mapped. A native `deadlock` + `client.so` is
-    /// tried second so this keeps working if one appears - though
-    /// [`Reader::with_memory`] will then report [`Error::UnsupportedAbi`] until `SysV`
-    /// constants are derived.
-    #[cfg(target_os = "linux")]
-    pub fn attach() -> Result<Self> {
-        use crate::abi::Abi;
-        match Self::attach_named(DEADLOCK_PROCESS, CLIENT_MODULE) {
-            Err(Error::Memory(deadlock_memory::Error::ProcessNotFound(_))) => {}
-            other => return other,
-        }
-        Self::attach_named(crate::DEADLOCK_PROCESS_NATIVE, Abi::SysV.client_module())
-    }
-
     /// Attach to an arbitrary process/module pair, e.g. another Source 2 title.
     #[cfg(windows)]
     pub fn attach_named(exe: &str, module: &str) -> Result<Self> {
         Self::with_memory(
             Arc::new(deadlock_memory::process::Process::attach(exe)?),
-            module,
-        )
-    }
-
-    /// Attach to an arbitrary process/module pair.
-    #[cfg(target_os = "linux")]
-    pub fn attach_named(exe: &str, module: &str) -> Result<Self> {
-        Self::with_memory(
-            Arc::new(deadlock_memory::linux::LinuxProcess::attach(exe)?),
             module,
         )
     }
@@ -169,11 +142,6 @@ impl Reader {
 
         let (image, image_bytes_read) = mem.read_image(client.base, client.size);
         if image_bytes_read == 0 {
-            // Unreadable pages are left zeroed, so a process that exited mid-attach hands
-            // back a full-size buffer of zeros. `Abi::detect` then finds no PE header,
-            // falls through to `Win64`, and the whole thing surfaces as
-            // `SignatureNotFound("entity_identity_list")` - a game-changed error for a
-            // game-closed condition.
             return Err(deadlock_memory::Error::ProcessGone {
                 pid: mem.pid(),
                 os: 0,
@@ -181,8 +149,6 @@ impl Reader {
             .into());
         }
 
-        // Which tables apply is decided by what is actually mapped, not by the host OS.
-        // A Proton-hosted game read from Linux is still a PE, and still Win64.
         let abi = Abi::detect(&image)
             .or_else(|| Abi::from_module_name(&client.name))
             .unwrap_or(Abi::Win64);
@@ -350,8 +316,6 @@ impl Reader {
             return Some(off);
         }
         let off = self.abi.fallback_offset(class, field)?;
-        // Reached only when the live schema could not answer, which is exactly when the
-        // baked number is least likely to still be right.
         if drift::fallback_is_unsafe(class, field) {
             self.note_field(Fallback::Refused, class, field);
             return None;
@@ -380,8 +344,6 @@ impl Reader {
             return;
         }
         let mut log = self.write_drift();
-        // Re-checked under the write lock: another thread may have inserted between the
-        // read and the upgrade.
         if !log.seen.insert(key) {
             return;
         }
@@ -473,8 +435,6 @@ impl Reader {
             &mut names,
             hint,
         )?;
-        // Next walk pre-sizes from this one. Entity counts drift slowly, so this is
-        // right nearly always and merely a wasted reserve when it is not.
         self.entity_hint.store(snap.len(), Ordering::Relaxed);
         Ok(snap)
     }
@@ -563,8 +523,6 @@ impl Reader {
             if let Some(pinned) = cache.pinned() {
                 let mut snap = LiveSnapshot::build(self, pinned)?;
                 if let Some(s) = snap.as_mut() {
-                    // The pinned set is a fraction of the world; reporting its size as the
-                    // entity count would understate it by ~100x.
                     s.entity_count = total;
                 }
                 return Ok(snap);
@@ -635,7 +593,6 @@ impl Reader {
         let off = self.offset_of(class, field)? as u64;
         let count = self.mem.read_u32(base + off).ok()?;
         let data = self.mem.read_ptr(base + off + 8).ok()?;
-        // A populated vector must have a pointer; an empty one legitimately has neither.
         if count == 0 || data == 0 {
             return Some((0, 0));
         }
@@ -873,9 +830,6 @@ impl<'r> Object<'r> {
         {
             return Some(v);
         }
-        // Also the path taken when the buffer somehow holds the wrong number of bytes,
-        // which the copies handled by decoding a zero. A zero meaning "could not read" is
-        // the exact failure the fallback exists to prevent.
         T::read_live(self.reader.memory(), self.addr_of(at, class, field)?).ok()
     }
 
@@ -952,22 +906,15 @@ impl<'r> Object<'r> {
     /// Inline NUL-terminated string field, e.g. `m_iszPlayerName`.
     pub fn cstr(&self, class: &str, field: &str, max: usize) -> Option<String> {
         let off = self.reader.offset_of(class, field)? as usize;
-        // Saturating because both operands can come from the running game.
         let want_end = off.saturating_add(max);
         let end = want_end.min(self.bytes.len());
         if let Some(raw) = self.bytes.get(off..end).filter(|r| !r.is_empty()) {
             if let Some(len) = raw.iter().position(|&b| b == 0) {
                 return Some(String::from_utf8_lossy(&raw[..len]).into_owned());
             }
-            // No terminator, but the buffer did reach the caller's own limit: the string
-            // is simply longer than `max`, and stopping there is what was asked for.
             if end == want_end {
                 return Some(String::from_utf8_lossy(raw).into_owned());
             }
-            // No terminator and the buffer ran out first. This is a *truncated* read, and
-            // returning it would hand back half a player name as though it were the whole
-            // one - indistinguishable from someone who really is called "Alexand". Fall
-            // through and read it properly.
         }
         self.reader
             .memory()
@@ -986,8 +933,6 @@ impl Reader {
     pub fn read_object(&self, base: u64, class: &str) -> Object<'_> {
         let mut bytes = match self.class_size(class) {
             Some(size) => vec![0u8; (size as usize).min(MAX_OBJECT_BYTES)],
-            // No schema size: hand back an empty buffer. Every accessor falls through to
-            // a live read, so this is slower, never wrong.
             None => Vec::new(),
         };
         let got = self.mem.read_partial(base, &mut bytes);
@@ -1011,7 +956,6 @@ impl Reader {
     /// actually are. When the schema cannot answer, the buffer is empty and every accessor
     /// falls through to a live read: slower, never wrong.
     pub fn read_object_spanning(&self, base: u64, class: &str, fields: &[&str]) -> Object<'_> {
-        // The highest offset to be touched, plus room for the value sitting at it.
         let span = fields
             .iter()
             .filter_map(|f| self.offset_of(class, f))

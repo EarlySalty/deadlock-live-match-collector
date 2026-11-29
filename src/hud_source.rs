@@ -50,7 +50,7 @@ struct Crop {
     field: Field,
     width: usize,
     height: usize,
-    pixels: Vec<u8>, // grayscale; no file metadata or raw screenshot persisted
+    pixels: Vec<u8>,
 }
 
 impl Crop {
@@ -179,7 +179,7 @@ fn explicit(text: &str, yes: &str, no: &str) -> Option<bool> {
 }
 
 fn map_cells(cells: BTreeMap<Field, String>) -> GameSnapshot {
-    let mut result = GameSnapshot::default(); // Unknown provenance, context and eligibility
+    let mut result = GameSnapshot::default();
     let mut rows = BTreeMap::<u8, PlayerSample>::new();
     for (field, text) in cells {
         let text = text.as_str();
@@ -244,7 +244,6 @@ fn map_cells(cells: BTreeMap<Field, String>) -> GameSnapshot {
                     }
                     _ => unreachable!(),
                 }
-                // Unknown until the real UI semantics are independently validated.
             }
         }
     }
@@ -259,8 +258,6 @@ fn map_cells(cells: BTreeMap<Field, String>) -> GameSnapshot {
             row.health = None;
             row.max_health = None;
         }
-        // Row index is NOT a proven game slot. No hero IDs, item IDs, match ID or
-        // full-roster claim can be derived from these crops.
         result.players.push(row);
     }
     for slot in [
@@ -481,8 +478,6 @@ mod tests {
         assert_eq!(s.players[0].health, None);
     }
 
-    // Actual raster OCR, not a mock. Requires local ImageMagick and Tesseract
-    // with eng data. Never part of release runtime or ordinary CI dependencies.
     fn rendered_crop(field: Field, text: &str) -> Crop {
         let output = Command::new("convert")
             .args([

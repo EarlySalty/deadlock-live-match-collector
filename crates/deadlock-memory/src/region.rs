@@ -22,7 +22,7 @@ pub const PAGE_GUARD: u32 = 0x100;
 
 /// Regions larger than this are skipped. The Game Coordinator objects sit in mapped regions of
 /// up to 1 GiB, so the cap must stay above that.
-pub const MAX_REGION: usize = 0x8000_0000; // 2 GiB
+pub const MAX_REGION: usize = 0x8000_0000;
 
 /// Scanning starts here; below this is the null-pointer guard region.
 pub const SCAN_START: u64 = 0x1_0000;
@@ -38,11 +38,9 @@ pub fn accepts(state: u32, protect: u32, ty: u32, size: usize) -> bool {
     if ty != MEM_PRIVATE && ty != MEM_MAPPED {
         return false;
     }
-    // Reject inaccessible and guard pages: touching a guard page would perturb the target.
     if protect & (PAGE_NOACCESS | PAGE_GUARD) != 0 {
         return false;
     }
-    // Require writable data, which is where heap-resident heap objects live.
     if protect & (PAGE_READWRITE | PAGE_WRITECOPY) == 0 {
         return false;
     }
@@ -105,7 +103,6 @@ pub fn scan_for(mem: &dyn MemoryReader, regions: &[Region], needle: &[u8]) -> Ve
     }
 
     let threads = std::thread::available_parallelism()
-        // Not `NonZero::get`: the generic alias is 1.79, and the manifest says 1.75.
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(1)
         .min(regions.len())
@@ -120,18 +117,11 @@ pub fn scan_for(mem: &dyn MemoryReader, regions: &[Region], needle: &[u8]) -> Ve
                 .collect();
             workers
                 .into_iter()
-                .flat_map(|w| {
-                    // A panicked worker is a bug in the scan, not a condition to absorb.
-                    // Dropping its stripe returned a short hit list that looked complete,
-                    // so a sweep would quietly miss the object it was looking for. Better
-                    // to fail loudly than to search half the heap and report success.
-                    w.join().unwrap_or_else(|p| std::panic::resume_unwind(p))
-                })
+                .flat_map(|w| w.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
                 .collect()
         })
     };
 
-    // Striping hands regions out round-robin, so the merged hits are not ordered.
     hits.sort_unstable();
     hits
 }
@@ -151,9 +141,6 @@ fn scan_stripe(
         if scanner.scan(r.base, r.size) == Coverage::Complete {
             continue;
         }
-        // Something in the region is unmapped, so the reads came up short and whatever
-        // they did produce covers only part of it. Drop those hits and go again over the
-        // parts that can actually be read, rather than losing the region wholesale.
         scanner.rewind_to(mark);
         for (base, len) in readable_spans(mem, r) {
             scanner.scan(base, len);
@@ -219,13 +206,9 @@ impl<'a> SpanScanner<'a> {
     /// Search one span, chunk by chunk.
     fn scan(&mut self, base: u64, len: usize) -> Coverage {
         if len < self.needle_len {
-            // Too small to hold the needle, so nothing was missed by not reading it.
             return Coverage::Complete;
         }
         let mut whole = true;
-        // Chunks carry enough of the next one to hold a needle that straddles the
-        // boundary, and each chunk only reports hits starting inside its own share, so a
-        // straddling occurrence is found exactly once.
         let overlap = self.needle_len - 1;
         let mut at = 0usize;
         while at < len {
@@ -248,8 +231,6 @@ impl<'a> SpanScanner<'a> {
                         break;
                     }
                     self.hits.push(base + (at + pos) as u64);
-                    // Occurrences of a self-overlapping needle must not be skipped; the
-                    // caller decides which of them is a real field, not this function.
                     from = pos + 1;
                     if from + self.needle_len > hay.len() {
                         break;

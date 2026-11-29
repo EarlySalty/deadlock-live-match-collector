@@ -332,7 +332,6 @@ mod tests {
         assert_eq!(status(500), Err(CheckError::Network));
         assert!(serde_json::from_str::<Vec<Release>>("{}").is_err());
         assert_eq!(INTERVAL.as_secs(), 21600);
-        // Verify transport constants without touching the network.
         assert!(API.starts_with("https://api.github.com/"));
         let _ = check as fn(bool) -> Result<Option<Update>, CheckError>;
     }

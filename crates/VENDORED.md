@@ -12,7 +12,7 @@ directory keeps the upstream `LICENSE-MIT` and `LICENSE-APACHE` files unchanged.
 
 ## What was trimmed
 
-Only removals and the three local changes listed below; no reading logic was rewritten.
+Only removals and the local changes listed below; no reading logic was rewritten.
 
 - Workspace: the upstream workspace manifest, apps (`dlrs`, overlay) and every crate the
   reader path does not need (`deadlock-events`, `deadlock-walker`, `deadlock-replay`,
@@ -38,6 +38,20 @@ Only removals and the three local changes listed below; no reading logic was rew
   game through `attach` with `ACCESS_READ`, and a test pins that mask to `0x410`. Its
   `mock` feature stays off for the shipped binary and is only switched on through
   dev-dependencies for tests.
+- `deadlock-memory`: the collector ships only for Windows, so the Linux (`linux.rs`,
+  `process_vm_readv`) and macOS (`macos.rs`, Mach task port) backends, their `libc`
+  dependency and the Linux/macOS branches of `attach_process` and `Reader::attach` were
+  removed. `attach`, `procmaps` and `mock` stay because the Linux test build uses them;
+  on other platforms the supervisor reports `Unsupported` and tests drive the reader
+  through `Reader::with_memory` over `MockMemory`.
+- All plain `//` and `/* */` code comments were stripped from the vendored crates to
+  follow the repository rule against code comments; doc comments stay. The safety
+  arguments of the Windows backend moved into doc comments on small named helpers in
+  `process.rs` (`read_remote`, `query_region`, `close_owned_handle`, `empty_*_entry`,
+  the `Snapshot` walk methods), the partial-copy clamp and the scan progress guard became
+  the tested functions `usable_partial_bytes` and `next_scan_address`, and the clippy
+  lint `undocumented_unsafe_blocks`, which only accepts `// SAFETY:` comments, was
+  dropped from each crate's `[lints]` table.
 - `deadlock-reader`: the tests `overridden_class_names_stay_pinned` and `overrides_stick`
   build their `Tunables` with struct update syntax instead of a clippy `allow`.
 

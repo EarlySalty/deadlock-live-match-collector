@@ -225,10 +225,6 @@ impl HeroCatalog {
                     card: r.card_url(),
                 },
             );
-            // The API echoes the class name back as `name` for anything nobody has
-            // localised. Storing that would make an unlocalised entry indistinguishable
-            // from a localised one, so it is left out and the class name is used as the
-            // fallback at lookup time instead - the same rule `ItemCatalog` follows.
             if !r.name.is_empty() && r.name != r.class_name {
                 names.insert(r.class_name.clone(), r.name);
             }
@@ -238,7 +234,6 @@ impl HeroCatalog {
                 in_development: r.in_development,
                 disabled: r.disabled,
                 pre_release,
-                // Not published by the snapshot or the API; only the installed game has it.
                 player_selectable: None,
             });
         }
@@ -432,8 +427,6 @@ impl HeroCatalog {
             .iter()
             .filter_map(|h| {
                 let code = h.class_name.strip_prefix("hero_")?;
-                // Match on a delimited segment so `hero_lash` does not match
-                // `..._Lashing_...`, and prefer the longest match.
                 lower
                     .split(|c: char| !c.is_ascii_alphanumeric())
                     .any(|seg| seg == code)

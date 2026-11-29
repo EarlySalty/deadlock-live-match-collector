@@ -49,7 +49,6 @@ impl Error {
     /// about.
     pub fn is_retryable(&self) -> bool {
         match self {
-            // No response at all: DNS, connect, or a timeout. Usually transient.
             Error::Http { status: None, .. } => true,
             Error::Http {
                 status: Some(code), ..

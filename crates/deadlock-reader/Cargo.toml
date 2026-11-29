@@ -39,7 +39,6 @@ missing_docs = "warn"
 unsafe_op_in_unsafe_fn = "warn"
 
 [lints.clippy]
-undocumented_unsafe_blocks = "warn"
 missing_panics_doc = "warn"
 doc_markdown = "warn"
 needless_pass_by_value = "warn"

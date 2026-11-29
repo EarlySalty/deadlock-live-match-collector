@@ -390,12 +390,9 @@ fn decode_remote(ns: &[u8; NS_ADDRESS_LEN]) -> Remote {
             let adr_type = le32(0);
             let ip = Ipv4Addr::new(ns[4], ns[5], ns[6], ns[7]);
             let port = u16::from_be_bytes([ns[8], ns[9]]);
-            // `CNetChan::IsLoopback` asks `netadr_t::IsLocalhost`, which is 127.0.0.1 only;
-            // `netadr_t::IsLoopback` is the type alone. Either means this machine.
             if ip == Ipv4Addr::LOCALHOST || adr_type == NETADR_TYPE_LOOPBACK {
                 Remote::Loopback
             } else if adr_type == 0 || ip.is_unspecified() || port == 0 {
-                // What `netadr_t::IsValid` rejects.
                 Remote::Ip(None)
             } else {
                 Remote::Ip(Some(SocketAddrV4::new(ip, port)))

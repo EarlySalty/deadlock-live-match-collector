@@ -43,8 +43,6 @@ impl Fixture {
     fn alloc(&mut self, size: u64) -> u64 {
         let at = self.next;
         self.objects.insert(at, vec![0u8; size as usize]);
-        // Leave a gap so no two objects abut and a runaway read cannot slide from one
-        // into the next without failing.
         self.next += size + 0x1000;
         at
     }
@@ -98,7 +96,6 @@ impl Fixture {
             let fname_ptr = self.cstr(fname);
             let at = i as u64 * L.field_stride;
             self.poke_u64(fields_ptr, at + L.field_name, fname_ptr);
-            // Null type pointer: this fixture has no enum-typed fields to recover.
             self.poke_u64(fields_ptr, at + L.field_type, 0);
             self.poke_u32(fields_ptr, at + L.field_offset, *off);
         }
@@ -123,14 +120,12 @@ impl Fixture {
 
 /// Field offsets this fixture uses. Arbitrary but distinct, and inside `INSTANCE_SIZE`.
 mod off {
-    // C_BaseEntity
     pub const TEAM_NUM: u32 = 0x100;
     pub const HEALTH: u32 = 0x104;
     pub const MAX_HEALTH: u32 = 0x108;
     pub const SIM_TIME: u32 = 0x10c;
     /// Left null in the fixture: the pawns carry no modifier property.
     pub const MODIFIER_PROP: u32 = 0x110;
-    // C_CitadelGameRules
     pub const GAME_STATE: u32 = 0x200;
     pub const MATCH_MODE: u32 = 0x204;
     pub const GAME_MODE: u32 = 0x208;
@@ -140,18 +135,11 @@ mod off {
     pub const MIDBOSS_KILLS: u32 = 0x21c;
     pub const MIDBOSS_SPAWN: u32 = 0x220;
     pub const AMBER_REJUV: u32 = 0x224;
-    // Eight bytes wide, not four: `m_unMatchID` is a `MatchID_t`, which boxes a `uint64`.
-    // Sat at 0x20c next to a four-byte neighbour until the read was widened, at which
-    // point the neighbour's bits became the high half of every match id.
     pub const MATCH_ID: u32 = 0x228;
-    // Deliberately past `read_object`'s 4 KiB cap, and still inside INSTANCE_SIZE. A
-    // snapshot reads the whole rules object in one go now, sized from the schema; if that
-    // sizing regressed to a fixed cap this field would silently read as absent.
     pub const SAPPHIRE_REJUV: u32 = 0x1500;
     pub const NOT_SCORED: u32 = 0x240;
     pub const EXPECTED_PLAYERS: u32 = 0x244;
     pub const DONT_UPLOAD: u32 = 0x248;
-    // CCitadelPlayerController
     pub const CTRL_TEAM: u32 = 0x300;
     pub const LOBBY_SLOT: u32 = 0x304;
     pub const STEAM_ID: u32 = 0x308;
@@ -159,7 +147,6 @@ mod off {
     pub const PLAYER_NAME: u32 = 0x320;
     pub const CONNECTED: u32 = 0x3a0;
     pub const PDG: u32 = 0x400;
-    // PlayerDataGlobal_t, relative to the embedded struct
     pub const HERO_ID: u32 = 0x00;
     pub const LEVEL: u32 = 0x04;
     pub const NET_WORTH: u32 = 0x08;
@@ -168,15 +155,11 @@ mod off {
     pub const ASSISTS: u32 = 0x14;
     pub const LAST_HITS: u32 = 0x18;
     pub const DENIES: u32 = 0x1c;
-    // C_CitadelPlayerPawn
     pub const PAWN_CONTROLLER: u32 = 0x500;
     pub const SCENE_NODE: u32 = 0x508;
-    // CGameSceneNode
     pub const ABS_ORIGIN: u32 = 0x510;
-    // C_CitadelTeam / C_Team
     pub const TEAM_SCORE: u32 = 0x600;
     pub const TEAM_NAME: u32 = 0x610;
-    // C_CitadelGameRulesProxy
     pub const P_GAME_RULES: u32 = 0x700;
 }
 
@@ -191,9 +174,6 @@ fn build_schema(f: &mut Fixture) -> Vec<(String, u64)> {
             ("m_iHealth", off::HEALTH),
             ("m_iMaxHealth", off::MAX_HEALTH),
             ("m_flSimulationTime", off::SIM_TIME),
-            // Declared so a clean client stays clean under the `modifiers` feature: the
-            // baked table carries a fallback for this field, and falling back to it is
-            // reported as drift.
             ("m_pModifierProp", off::MODIFIER_PROP),
         ],
     );
@@ -282,8 +262,6 @@ fn build_schema(f: &mut Fixture) -> Vec<(String, u64)> {
         Some(base_entity),
         &[
             ("m_hController", off::PAWN_CONTROLLER),
-            // Read only under the `positions` feature, but the fixture defines it so a
-            // full-feature run resolves everything and reports no drift.
             ("m_pGameSceneNode", off::SCENE_NODE),
         ],
     );
@@ -321,8 +299,6 @@ fn build_schema(f: &mut Fixture) -> Vec<(String, u64)> {
     );
     add("C_NPC_Boss_Tier2", walker, &mut out);
 
-    // Filler. The walk rejects a layout yielding fewer than 200 classes, on the grounds
-    // that a real client has thousands and a near-empty result means a wrong offset.
     for i in 0..220 {
         let name = format!("C_Filler{i:03}");
         let b = f.class(&name, 0x40, None, &[("m_nUnused", 0x10)]);
@@ -337,14 +313,12 @@ fn build_schema_system(f: &mut Fixture, classes: &[(String, u64)]) -> u64 {
     let scope_name = f.cstr("client.dll");
     f.poke_u64(scope, L.scope_name, scope_name);
 
-    // One chain per bucket, classes spread across them.
     let mut chains: Vec<Vec<u64>> = vec![Vec::new(); L.bucket_count as usize];
     for (i, (_, binding)) in classes.iter().enumerate() {
         chains[i % L.bucket_count as usize].push(*binding);
     }
     for (b, chain) in chains.iter().enumerate() {
         let mut next = 0u64;
-        // Build the chain back to front so each entry can point at its successor.
         for binding in chain.iter().rev() {
             let entry = f.alloc(0x20);
             f.poke_u64(entry, L.tshash_entry_next, next);
@@ -378,7 +352,6 @@ fn build_entity_system(f: &mut Fixture, ents: &[Ent]) -> u64 {
     let chunk = f.alloc(per_chunk * layout.identity_stride);
 
     for (slot, e) in ents.iter().enumerate() {
-        // Each class needs a CEntityClass -> info -> name chain.
         let name_ptr = f.cstr(e.class);
         let info = f.alloc(0x20);
         f.poke_u64(info, layout.class_info_name, name_ptr);
@@ -422,14 +395,13 @@ fn synthetic_match_with_rules_schema(rules_in_schema: bool) -> Reader {
     };
     let schema_system = build_schema_system(&mut f, &classes);
 
-    // --- the match ------------------------------------------------------------
     let rules = f.alloc(INSTANCE_SIZE);
-    f.poke_u32(rules, off::GAME_STATE as u64, 7); // GameInProgress
-    f.poke_u32(rules, off::MATCH_MODE as u64, 4); // Ranked
-    f.poke_u32(rules, off::GAME_MODE as u64, 1); // Normal
+    f.poke_u32(rules, off::GAME_STATE as u64, 7);
+    f.poke_u32(rules, off::MATCH_MODE as u64, 4);
+    f.poke_u32(rules, off::GAME_MODE as u64, 1);
     f.poke_u64(rules, off::MATCH_ID as u64, 98_098_971);
     f.poke_f32(rules, off::GAME_START as u64, 100.0);
-    f.poke_u32(rules, off::PAUSED_TICKS as u64, 64); // one second of pause
+    f.poke_u32(rules, off::PAUSED_TICKS as u64, 64);
     f.poke_u8(rules, off::GAME_PAUSED as u64, 0);
     f.poke_u32(rules, off::MIDBOSS_KILLS as u64, 2);
     f.poke_f32(rules, off::MIDBOSS_SPAWN as u64, 900.0);
@@ -440,7 +412,6 @@ fn synthetic_match_with_rules_schema(rules_in_schema: bool) -> Reader {
     f.poke_u64(proxy, off::P_GAME_RULES as u64, rules);
     f.poke_f32(proxy, off::SIM_TIME as u64, 800.0);
 
-    // Two players, one per side.
     let mut controllers = Vec::new();
     for (team, slot, steam, name, hero, kills, deaths, worth, local) in [
         (
@@ -462,10 +433,10 @@ fn synthetic_match_with_rules_schema(rules_in_schema: bool) -> Reader {
         f.poke_u64(c, off::STEAM_ID as u64, steam);
         f.poke_u8(c, off::IS_LOCAL as u64, local as u8);
         f.poke(c, off::PLAYER_NAME as u64, name.as_bytes());
-        f.poke_u32(c, off::CONNECTED as u64, 0); // connected
+        f.poke_u32(c, off::CONNECTED as u64, 0);
         let p = off::PDG as u64;
         f.poke_u32(c, p + off::HERO_ID as u64, hero);
-        f.poke_u32(c, p + off::LEVEL as u64, 24); // shows as 23
+        f.poke_u32(c, p + off::LEVEL as u64, 24);
         f.poke_u32(c, p + off::NET_WORTH as u64, worth);
         f.poke_u32(c, p + off::KILLS as u64, kills);
         f.poke_u32(c, p + off::DEATHS as u64, deaths);
@@ -476,14 +447,12 @@ fn synthetic_match_with_rules_schema(rules_in_schema: bool) -> Reader {
         controllers.push(c);
     }
 
-    // A pawn for the first player only, so the "no pawn" path is covered too.
     let pawn = f.alloc(INSTANCE_SIZE);
-    f.poke_u32(pawn, off::PAWN_CONTROLLER as u64, 0x8000); // handle of slot 0
+    f.poke_u32(pawn, off::PAWN_CONTROLLER as u64, 0x8000);
     f.poke_u32(pawn, off::HEALTH as u64, 800);
     f.poke_u32(pawn, off::MAX_HEALTH as u64, 1000);
     f.poke_f32(pawn, off::SIM_TIME as u64, 812.5);
 
-    // Two team entities, so team names and scores resolve.
     let mut teams = Vec::new();
     for (num, name, score) in [(2u8, "Amber", 15i32), (3, "Sapphire", 31)] {
         let t = f.alloc(INSTANCE_SIZE);
@@ -493,7 +462,6 @@ fn synthetic_match_with_rules_schema(rules_in_schema: bool) -> Reader {
         teams.push(t);
     }
 
-    // One standing walker and one destroyed, both Amber.
     let walker_up = f.alloc(INSTANCE_SIZE);
     f.poke_u8(walker_up, off::TEAM_NUM as u64, 2);
     f.poke_u32(walker_up, off::HEALTH as u64, 4000);
@@ -503,7 +471,6 @@ fn synthetic_match_with_rules_schema(rules_in_schema: bool) -> Reader {
     f.poke_u32(walker_dead, off::HEALTH as u64, 0);
     f.poke_u32(walker_dead, off::MAX_HEALTH as u64, 4000);
 
-    // Slot order matters: the pawn's controller handle is 0x8000, i.e. slot 0.
     let ents = vec![
         Ent {
             class: "CCitadelPlayerController",
@@ -568,7 +535,6 @@ fn into_reader(f: Fixture, entity_system: u64, schema_system: u64) -> Reader {
                 bytes[j] = u8::from_str_radix(tok, 16).unwrap();
             }
         }
-        // Aim each reference at its own scratch slot late in the image.
         let want = 0x3000u64 + i as u64 * 8;
         let next = (at + d.instr_len) as u64;
         let disp = (want as i64 - next as i64) as i32;
@@ -577,8 +543,6 @@ fn into_reader(f: Fixture, entity_system: u64, schema_system: u64) -> Reader {
         at += 0x200;
     }
 
-    // Resolve first, then fill the slots the resolver landed on. Which signature owns
-    // which slot is the resolver's business, not this test's.
     let g = Globals::resolve(&image, BASE, SIZE).expect("signatures resolve");
     for (va, value) in [
         (g.entity_system, entity_system),
@@ -652,7 +616,6 @@ fn a_snapshot_assembles_the_match_state() {
     assert!(s.is_match() && s.is_ranked() && !s.is_hideout());
     assert_eq!(s.midboss_kills, Some(2));
     assert_eq!(s.amber_rejuv, Some(1));
-    //
     assert_eq!(
         s.sapphire_rejuv,
         Some(3),
@@ -843,7 +806,6 @@ fn build_schema_system_with_game_state_enum(
     raw: u32,
     enumerator: &str,
 ) -> u64 {
-    // CSchemaEnumBinding: name, size, count, and an array of {name, value}.
     let enum_name = f.cstr("EGameState");
     let values = f.alloc(L.enum_value_stride * 2);
     let val_name = f.cstr(enumerator);
@@ -856,13 +818,10 @@ fn build_schema_system_with_game_state_enum(
     f.poke_u32(binding, L.enum_count, 1);
     f.poke_u64(binding, L.enum_values, values);
 
-    // CSchemaType: its own name must match the binding's, which is how the walk rejects
-    // non-enum types that happen to sit at that offset.
     let ty = f.alloc(0x40);
     f.poke_u64(ty, L.type_name, enum_name);
     f.poke_u64(ty, L.type_enum_binding, binding);
 
-    // Point m_eGameState's field record at that type.
     let rules_binding = classes
         .iter()
         .find(|(n, _)| n == "C_CitadelGameRules")
@@ -876,7 +835,6 @@ fn build_schema_system_with_game_state_enum(
                 .unwrap(),
         )
     };
-    // m_eGameState is the first field declared on the class.
     f.poke_u64(fields_ptr, L.field_type, ty);
 
     build_schema_system(f, classes)
@@ -885,7 +843,7 @@ fn build_schema_system_with_game_state_enum(
 /// The smallest world that still yields a snapshot: a rules proxy and nothing else.
 fn build_minimal_match(f: &mut Fixture) -> (u64, u64) {
     let rules = f.alloc(INSTANCE_SIZE);
-    f.poke_u32(rules, off::GAME_STATE as u64, 7); // GameInProgress
+    f.poke_u32(rules, off::GAME_STATE as u64, 7);
     f.poke_u64(rules, off::MATCH_ID as u64, 1234);
     let proxy = f.alloc(INSTANCE_SIZE);
     f.poke_u64(proxy, off::P_GAME_RULES as u64, rules);

@@ -46,8 +46,6 @@ is reported as `Error::PtraceDenied` with advice matched to the current setting.
 | `mock` | In-memory backend for tests, on any platform (`mock` feature) |
 | `procmaps` | `/proc/<pid>/maps` parsing (pure, tested everywhere) |
 | `attach` | Process choice and OS-error mapping, shared by the backends (pure, tested everywhere) |
-| `linux` | Linux backend: `process_vm_readv` + `/proc/<pid>/maps` |
-| `macos` | macOS backend: Mach task port + `proc_regionfilename` (best effort) |
 | `process` | Windows backend: `ReadProcessMemory` + `VirtualQueryEx` |
 | `region` | Committed RW region filter and region scanning |
 | `priority` | Below-normal priority for the calling thread while a long scan runs (Windows) |

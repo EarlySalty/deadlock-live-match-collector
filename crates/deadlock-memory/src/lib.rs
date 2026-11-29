@@ -39,42 +39,16 @@ pub mod procmaps;
 pub mod region;
 pub mod sig;
 
-/// Linux [`mem::MemoryReader`] backend, covering Proton-hosted and native clients.
-#[cfg(target_os = "linux")]
-pub mod linux;
-/// macOS [`mem::MemoryReader`] backend, for a Windows build running under Wine.
-#[cfg(target_os = "macos")]
-pub mod macos;
 /// Windows [`mem::MemoryReader`] backend.
 #[cfg(windows)]
 pub mod process;
 
 /// Attach to a process by executable name, using whichever backend this platform has.
 ///
-/// `process::Process` and `linux::LinuxProcess` are the same idea behind two
-/// `#[cfg]`s, and naming either one directly makes the calling code platform-specific
-/// too. That is how fourteen of this workspace's examples ended up unable to compile on
-/// Linux while the crate advertised Proton support.
-///
-/// Neither name above is an intra-doc link, and cannot be: each exists on only one
-/// platform, so whichever one is linked fails to resolve when the docs are built on the
-/// other.
-///
 /// The returned reader is boxed so callers never name the concrete backend.
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(windows)]
 pub fn attach_process(exe_name: &str) -> Result<Box<dyn MemoryReader>> {
-    #[cfg(windows)]
-    {
-        Ok(Box::new(process::Process::attach(exe_name)?))
-    }
-    #[cfg(target_os = "linux")]
-    {
-        Ok(Box::new(linux::LinuxProcess::attach(exe_name)?))
-    }
-    #[cfg(target_os = "macos")]
-    {
-        Ok(Box::new(macos::MacProcess::attach(exe_name)?))
-    }
+    Ok(Box::new(process::Process::attach(exe_name)?))
 }
 
 pub use error::{Error, Result};

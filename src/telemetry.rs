@@ -429,8 +429,8 @@ impl Payload {
     }
 }
 
-// Bound core input before roster traversal; optional groups are bounded
-// independently and become unavailable rather than inventing values.
+/// Bounds core input before roster traversal; optional groups are bounded independently
+/// and become unavailable instead of inventing values.
 fn bounded_snapshot(s: &GameSnapshot) -> bool {
     s.players.len() <= limits::SCOREBOARD_ROWS
         && s.local_hero_name

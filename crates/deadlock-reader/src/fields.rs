@@ -189,12 +189,6 @@ pub static WIN64_FIELDS: &[FieldSpec] = &[
         fallback: Some(0x40),
         inferred: false,
     },
-    //
-    // `inferred` because this class name is resolved at runtime, and it has to be:
-    // three classes carry `m_vecTrackedStats` at the same 0x5f0, and only the per-player
-    // one carries a slot. `m_nTeam` sits at a *different* offset on each, which is why
-    // neither it nor the slot could carry a fallback while the class was a placeholder.
-    // Offsets measured against build 6683; the schema is authoritative on later builds.
     FieldSpec {
         class: "CPlayerTrackedStatsEntity",
         field: "m_nPlayerSlot",
@@ -583,6 +577,7 @@ mod tests {
     /// fallback and so looked fine, and its two siblings did not.
     ///
     /// `cargo test -p deadlock-reader -- --ignored the_whole_table`
+    #[cfg(windows)]
     #[test]
     #[ignore = "needs a running deadlock.exe"]
     fn the_whole_table_resolves_against_a_live_client() {
@@ -603,6 +598,7 @@ mod tests {
     /// stale offset is a wrong read, not a skipped one. The whole table is baselined a
     /// year behind the tracked build, and this is the check that says which rows that
     /// actually cost.
+    #[cfg(windows)]
     #[test]
     #[ignore = "needs a running deadlock.exe"]
     fn every_fallback_agrees_with_the_live_schema() {
@@ -670,12 +666,12 @@ mod tests {
     ///
     /// Skipping means this is a **lower bound** on coverage, not a complete audit, and it
     /// says so rather than implying it checked everything.
+    #[cfg(windows)]
     #[test]
     #[ignore = "needs a running deadlock.exe"]
     fn every_field_name_in_this_crate_exists_in_the_live_schema() {
         use std::collections::{BTreeSet, HashMap};
 
-        //
         fn strip_test_modules(body: &str) -> String {
             let mut kept: Vec<&str> = Vec::new();
             let mut skipping = false;
