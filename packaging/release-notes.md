@@ -1,12 +1,12 @@
-# Deadlock Live Match Collector 0.4.2 Preview
+# Deadlock Live Match Collector 0.4.3 Preview
 
-This Windows x64 pre-release fixes the live reader rejecting every real match sample in 0.4.0 and 0.4.1. A successful real-match upload with the current Deadlock build is not yet verified.
+This Windows x64 pre-release adds optional health telemetry for standing own-team structures. The compatible backend must be deployed before this version is distributed. Live visibility and Windows acceptance must be verified before release.
 
 ## What's new
 
-- Real matches were rejected as incomplete because the game lists an extra non-player row next to the twelve players and reports a player count that does not describe the roster. The reader now keeps only rows of the two playing teams and spectators, ignores spectators when bounding the scoreboard and checks the roster by its two equal team sides instead of that count.
-- Diagnostics from 0.4.1 stay in place and now log up to 64 listed rows instead of the first twelve.
-- The read-only process access and schema 3 upload eligibility remain unchanged. Missing game values are not estimated.
+- Optional current and maximum health for standing own-team guardians, walkers, base guardians, shrines and patrons.
+- Unknown, invalid, enemy and neutral objective health is omitted. The collector sends observations only; risk classification and overlays belong to downstream consumers.
+- No changes to process access, update handling or autostart.
 
 ## What's included
 

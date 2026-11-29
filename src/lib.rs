@@ -926,6 +926,7 @@ mod tests {
                 team: Some(Team::Own),
                 lane: Some(8),
                 state: StructureState::Standing,
+                ..Default::default()
             })
             .collect();
         s.timers.midboss = Some(timer(TimerSource::Game, false, 7200.0));

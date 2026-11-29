@@ -115,6 +115,7 @@ fn all_visible_fields_and_limits_survive_serialization() {
             kind: StructureKind::Guardian,
             lane: Some(8),
             state: StructureState::Standing,
+            ..Default::default()
         })
         .collect();
     let direct = ObjectiveTimer {
@@ -306,4 +307,65 @@ fn invalid_optional_values_and_unknown_are_not_invented() {
     assert!(b["details"]["objectives"]["midboss"].is_null());
     s.game_mode = None;
     assert!(wire(&s)["details"].is_null());
+}
+
+#[test]
+fn structure_health_is_only_emitted_for_valid_standing_own_structures() {
+    let mut s = snapshot();
+    let valid = StructureSample {
+        team: Some(Team::Own),
+        kind: StructureKind::Walker,
+        lane: Some(1),
+        state: StructureState::Standing,
+        health: Some(350),
+        max_health: Some(1000),
+    };
+    s.structures = vec![
+        valid.clone(),
+        StructureSample {
+            team: Some(Team::Enemy),
+            ..valid.clone()
+        },
+        StructureSample {
+            team: None,
+            ..valid.clone()
+        },
+        StructureSample {
+            kind: StructureKind::Midboss,
+            ..valid.clone()
+        },
+        StructureSample {
+            state: StructureState::Destroyed,
+            ..valid.clone()
+        },
+        StructureSample {
+            state: StructureState::Unknown,
+            ..valid.clone()
+        },
+        StructureSample {
+            health: None,
+            ..valid.clone()
+        },
+        StructureSample {
+            health: Some(0),
+            ..valid.clone()
+        },
+        StructureSample {
+            health: Some(1001),
+            ..valid.clone()
+        },
+        StructureSample {
+            max_health: Some(1000001),
+            ..valid
+        },
+    ];
+    let body = wire(&s);
+    let rows = body["details"]["structures"].as_array().unwrap();
+    assert_eq!(rows.len(), 10);
+    assert_eq!(rows[0]["health"], 350);
+    assert_eq!(rows[0]["max_health"], 1000);
+    for row in &rows[1..] {
+        assert!(row.get("health").is_none());
+        assert!(row.get("max_health").is_none());
+    }
 }

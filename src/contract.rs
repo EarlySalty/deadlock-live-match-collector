@@ -292,7 +292,18 @@ pub fn body_status(body: &[u8]) -> u16 {
     let hero_valid = value["hero"].as_str().is_some_and(|name| {
         (1..=80).contains(&name.len()) && name.trim() == name && !name.chars().any(char::is_control)
     });
-    if hero_valid && matches_schema(&value, &root, &root) {
+    let structure_health_valid = value["details"]["structures"]
+        .as_array()
+        .is_none_or(|rows| {
+            rows.iter().all(
+                |row| match (row["health"].as_u64(), row["max_health"].as_u64()) {
+                    (None, None) => true,
+                    (Some(hp), Some(max)) => hp <= max,
+                    _ => false,
+                },
+            )
+        });
+    if hero_valid && structure_health_valid && matches_schema(&value, &root, &root) {
         204
     } else {
         400

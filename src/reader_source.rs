@@ -309,10 +309,14 @@ fn structure(o: &Objective, local: Option<deadlock_reader::Team>) -> Option<Stru
         | ObjectiveKind::NeutralCreep
         | ObjectiveKind::SinnersSacrifice => return None,
     };
+    let team = side(o.team, local);
+    let own_structure = team == Some(Team::Own) && kind != StructureKind::Midboss;
     Some(StructureSample {
-        team: side(o.team, local),
+        team,
         kind,
         lane: o.lane,
+        health: o.health.filter(|_| own_structure),
+        max_health: o.max_health.filter(|_| own_structure),
         state: match o.state {
             snapshot::StructureState::Standing => StructureState::Standing,
             snapshot::StructureState::Destroyed => StructureState::Destroyed,

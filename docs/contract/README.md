@@ -32,7 +32,7 @@ Details schema 1 requires all five structural sections and the six distinct capa
 | scoreboard | 1–12 rows; own/enemy side, exactly one local own-side row, optional slot 1–12, hero ID, level, souls, K/D/A, alive; last hits, denies, damage and healing only for local row |
 | teams | 0–2 distinct own/enemy rows; souls, K/D/A, rejuvenators, structures alive, completeness flag; ability points, last hits, denies, damage and healing only for own team |
 | own_loadout | Local level, health/max health, souls/ability points, creep/secured/denied/neutral souls, farm baseline, kill streak; up to 64 item IDs and 16 ability upgrades (item_id, unlocked, points 0–5) |
-| structures | Up to 48 visible structure rows, own/enemy/unknown side, guardian/walker/base_guardian/patron/shrine/midboss, optional lane 0–8, standing/destroyed/unknown |
+| structures | Up to 48 visible structure rows, own/enemy/unknown side, guardian/walker/base_guardian/patron/shrine/midboss, optional lane 0–8, standing/destroyed/unknown; optional health and max_health pair for standing own structures only (excluding midboss), 1–1000000 and health <= max_health |
 | objectives | Nullable midboss, urn, rift, bridge_buffs; source game/schedule/unknown, optional presence, count 0–128, direct or estimated countdown 0–7200 |
 
 Direct timer requires source=game; estimate requires source=schedule and is allowed only for bridge_buffs; neither when present=true. Unknown source has no timer. Top-level Mid-Boss and nonnull objective rows require normal mode. No guessed urn/rift/Mid-Boss timing. IDs are positive u32, general stats max 1e9, level max 1000. Signed health -1–1000000, max health 0–1000000. A team with incomplete observations may have null totals and complete=false.

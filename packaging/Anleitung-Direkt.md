@@ -1,4 +1,4 @@
-Deadlock Live Match Collector – Windows-Desktop-Entwicklungskandidat 0.4.2
+Deadlock Live Match Collector – Windows-Desktop-Entwicklungskandidat 0.4.3
 
 Der Client bleibt im Windows-Infobereich aktiv und wartet auf Deadlock. Er benötigt keine Administratorrechte. Ein Doppelklick auf die heruntergeladene EXE installiert bzw. aktualisiert die Anwendung im Benutzerordner. API v3 / Schema 3 bleiben unverändert.
 

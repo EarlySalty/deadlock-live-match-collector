@@ -32,7 +32,7 @@ fn agreed_vectors_match_independent_body_oracle() {
     assert_eq!(vectors["upload_path"], "/twitch/api/v3/live-match");
     assert_eq!(vectors["max_body_bytes"], 32768);
     let cases = vectors["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 39);
+    assert_eq!(cases.len(), 50);
     for case in cases {
         assert_eq!(
             status(&case["body"]),

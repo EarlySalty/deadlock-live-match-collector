@@ -112,6 +112,10 @@ pub struct StructureRow {
     pub kind: &'static str,
     pub lane: Option<i32>,
     pub state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub health: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_health: Option<i32>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -254,9 +258,19 @@ fn structures(s: &GameSnapshot, local: Team) -> Vec<StructureRow> {
         .structures
         .iter()
         .filter_map(|o| {
+            let side = Side::of(o.team, local);
+            let pair = o.health.zip(o.max_health).filter(|&(hp, max)| {
+                side == Side::Own
+                    && o.kind != StructureKind::Midboss
+                    && o.state == StructureState::Standing
+                    && (1..=1_000_000).contains(&max)
+                    && (1..=max).contains(&hp)
+            });
             Some(StructureRow {
                 kind: structure_kind(o.kind)?,
-                side: Side::of(o.team, local),
+                side,
+                health: pair.map(|(hp, _)| hp),
+                max_health: pair.map(|(_, max)| max),
                 lane: o.lane.filter(|n| limits::LANES.contains(n)),
                 state: match o.state {
                     StructureState::Standing => "standing",

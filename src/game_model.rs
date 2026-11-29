@@ -158,6 +158,8 @@ pub struct StructureSample {
     pub kind: StructureKind,
     pub lane: Option<i32>,
     pub state: StructureState,
+    pub health: Option<i32>,
+    pub max_health: Option<i32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

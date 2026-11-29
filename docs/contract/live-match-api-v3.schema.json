@@ -721,8 +721,69 @@
             "destroyed",
             "unknown"
           ]
+        },
+        "health": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 1000000
+        },
+        "max_health": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 1000000
         }
-      }
+      },
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "properties": {
+                "health": {
+                  "type": "null"
+                },
+                "max_health": {
+                  "type": "null"
+                }
+              }
+            },
+            {
+              "required": [
+                "health",
+                "max_health"
+              ],
+              "properties": {
+                "health": {
+                  "type": "integer"
+                },
+                "max_health": {
+                  "type": "integer"
+                },
+                "side": {
+                  "const": "own"
+                },
+                "state": {
+                  "const": "standing"
+                },
+                "kind": {
+                  "enum": [
+                    "guardian",
+                    "walker",
+                    "base_guardian",
+                    "patron",
+                    "shrine"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
     },
     "objective": {
       "type": "object",
