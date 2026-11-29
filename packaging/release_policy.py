@@ -1,4 +1,3 @@
-"""Owner-authorized automatic desktop previews; stable source gate stays closed."""
 import json
 import os
 import re
@@ -57,4 +56,4 @@ if __name__ == "__main__":
         if not allowed(os.environ, event, tag):
             raise ValueError("scope denied")
     except (ValueError, OSError, KeyError, TypeError, AttributeError):
-        sys.exit("Release blocked: no authorized live source or owner-enabled automatic desktop-preview scope")
+        sys.exit("Release blocked: outside the owner-enabled automatic desktop-preview scope; stable releases stay closed")

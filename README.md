@@ -30,14 +30,26 @@ The version badge above shows the published version number and updates automatic
 | [Release notes](https://github.com/EarlySalty/deadlock-live-match-collector/releases/tag/v0.3.0) | v0.3.0 preview, limitations and all verification files |
 
 > [!IMPORTANT]
-> **v0.3.0 is a desktop preview, not a working live-match integration.** No authorized complete game data source is available. The client remains in standby and does not collect or upload live match values. Evaluate only in an isolated test environment; do not use a real connection key or play a live match with the preview.
+> **v0.3.0 is a desktop preview without live data.** It has no game data source and uploads nothing. Version 0.4.0 on `main` is the first build that reads live match data again; see the notice below before using it.
+
+## How live data is read (0.4.0)
+
+> [!WARNING]
+> From version 0.4.0 the collector reads live match data directly from the memory of the running Deadlock process. The open-source reader [deadlock-rs](https://github.com/deadlock-plus/deadlock-rs) (MIT OR Apache-2.0) is vendored into this repository as our own code under `crates/` and compiled into the EXE; nothing is downloaded at build or run time. See [crates/VENDORED.md](crates/VENDORED.md) for the exact upstream revision and what was removed.
+
+- The game process is opened with query and read rights only (`PROCESS_QUERY_INFORMATION | PROCESS_VM_READ`). There is no write path, no code injection, no remote thread and no hook. The packaging check rejects an EXE that contains process write or injection API names.
+- The reader also sees values that are never uploaded, such as player names and Steam IDs. They stay in the collector's memory and are discarded when the sample is mapped.
+- Only the fields listed in [docs/contract](docs/contract/README.md) are uploaded: the local player's own values and values every player sees on the scoreboard. Hidden enemy information (health, items, farm and damage breakdowns of other players) is removed before the upload is built.
+- Missing values stay empty; the collector never estimates or invents a value. Matches that the game marks as excluded from statistics, or where that flag cannot be read, are not uploaded. When the game build changes in a way the reader does not know, the collector waits for an update instead of sending partial data.
+- Reading another process's memory may conflict with the game's terms of service or anti-cheat software. Check this yourself before use; you use the collector at your own risk.
+- Attaching to the current Deadlock build has not yet been verified in a real match.
 
 ## Features
 
 | Available in the desktop preview | In development |
 | --- | --- |
-| Native Windows interface and notification-area controls | Authorized live game data source |
-| Per-user installation without administrator rights | Live match telemetry |
+| Native Windows interface and notification-area controls | Verified attach on the current game build |
+| Per-user installation without administrator rights | Live match telemetry acceptance in a real match |
 | Masked connection-key input and Windows Credential Manager storage | Production backend and Twitch bot integration |
 | Optional sign-in autostart | Real-game end-to-end acceptance |
 | Update notifications with manual installation | |
@@ -64,7 +76,7 @@ See [security and privacy](SECURITY.md), [release verification](docs/release-sec
 
 ## Development & documentation
 
-The project is written in Rust. The source tree is independent of Deadlock Plus. The former game-process memory reader has been removed; an authorized source is still required before live operation.
+The project is written in Rust. Live data comes from the vendored deadlock-rs reader crates in `crates/`, which are workspace members built from this repository; `Cargo.lock` contains no git source.
 
 | Resource | Contents |
 | --- | --- |
@@ -77,9 +89,9 @@ To run the local Rust checks with the pinned toolchain:
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --locked --all-targets --all-features -- -D warnings
-cargo test --locked --all-targets
-cargo test --locked --all-targets --all-features
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+cargo test --locked --workspace --all-targets
+cargo test --locked --workspace --all-targets --all-features
 ```
 
 ## Community

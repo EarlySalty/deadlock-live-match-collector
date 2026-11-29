@@ -39,7 +39,7 @@ Only removals; no reading logic was rewritten.
 
 ## Refreshing
 
-`assets/heroes.json` is a per-game-version snapshot. A new hero that is not in it is
+`assets/heroes.json` is a per-game-version snapshot. The collector embeds it with `include_str!` and parses it through `HeroCatalog::from_json`, so a broken snapshot is reported as an outdated source instead of a panic. A new hero that is not in it is
 uploaded without a hero name (the collector never invents one). To refresh it, or to move
 to a newer upstream revision, copy the crates again from the chosen upstream revision,
 repeat the removals above, update the revision here and regenerate
