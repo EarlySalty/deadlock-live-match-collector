@@ -3,9 +3,11 @@ use crate::{
     reader_source::open_source,
     secret,
     window_layout::{
-        centered, ink_baseline, scale, AUTO_BOUNDS, BRAND_BOUNDS, CAPTION_H, CARDS, CLIENT_H,
-        CLIENT_W, CLOSE_BOUNDS, EDIT_BOUNDS, EXIT_BOUNDS, FOOT_BOUNDS, HEADER_BOTTOM, HEADER_TOP,
-        MINIMIZE_BOUNDS, REPO_BOUNDS, UPDATE_BOUNDS,
+        centered, ink_baseline, scale, AUTO_BOUNDS, AUTO_HINT_BOUNDS, AUTO_LABEL_BOUNDS,
+        BACKEND_BOUNDS, BACKEND_LABEL_BOUNDS, BRAND_BOUNDS, CAPTION_H, CARDS, CLIENT_H, CLIENT_W,
+        CLOSE_BOUNDS, CONNECTION_BOUNDS, DASH_BOUNDS, EDIT_BOUNDS, EXIT_BOUNDS, FOOT_BOUNDS,
+        FORGET_BOUNDS, GAME_BOUNDS, GAME_LABEL_BOUNDS, HEADER_BOTTOM, HEADER_TOP, MINIMIZE_BOUNDS,
+        NOTICE_BOUNDS, REPO_BOUNDS, SAVED_BOUNDS, SAVE_BOUNDS, UPDATE_BOUNDS,
     },
     windows_paint::{Buffer, Canvas, Session},
     windows_vector::VectorFrame,
@@ -581,7 +583,7 @@ unsafe extern "system" fn hover_subclass(
 }
 fn text_style(id: usize) -> (i32, i32, bool) {
     match id {
-        BACKEND | GAME => (20, FW_SEMIBOLD as i32, true),
+        BACKEND | GAME => (16, FW_SEMIBOLD as i32, true),
         SECTION | AUTO_LABEL => (17, FW_SEMIBOLD as i32, false),
         SAVE => (16, FW_SEMIBOLD as i32, false),
         BRAND => (18, FW_SEMIBOLD as i32, false),
@@ -633,7 +635,8 @@ unsafe fn paint_label(
         center_button_label(dc, label, &mut r)
     } else if wrap {
         let mut extent: SIZE = zeroed();
-        if GetTextExtentPoint32W(dc, label.as_ptr(), label.len() as i32, &mut extent) != 0
+        if !label.contains(&10)
+            && GetTextExtentPoint32W(dc, label.as_ptr(), label.len() as i32, &mut extent) != 0
             && extent.cx <= r.right - r.left
         {
             center_button_label(dc, label, &mut r) & !DT_CENTER
@@ -972,10 +975,11 @@ fn open_link(hwnd: HWND, url: &str) {
         }
     }
 }
-/// Joins backend label, phase label and, for a stopped upload, the reason and remedy
-/// that [`Runtime::tick`] returned, one per line.
 fn status_lines(backend: &str, phase: Phase, said: &str) -> String {
-    if phase == Phase::Stopped {
+    if matches!(
+        phase,
+        Phase::Stopped | Phase::Incomplete | Phase::UnknownHero
+    ) {
         format!("{backend}\r\n{}\r\n{said}", phase.label())
     } else {
         format!("{backend}\r\n{}", phase.label())
@@ -985,10 +989,17 @@ fn show_status(ui: &Ui, status: &str) {
     let mut lines = status.split("\r\n");
     let backend = lines.next().unwrap_or(status);
     let game = lines.next().unwrap_or("Spielstatus wird geprüft …");
-    text(ui.status, backend);
-    text(ui.game, game);
+    text(ui.status, &backend.replace(" · ", "\n"));
+    text(ui.game, &game.replace(" · ", "\n"));
     if let Some(reason) = lines.next() {
-        text(ui.notice, reason);
+        let short = if reason.starts_with("Daten unvollständig: ") {
+            reason.split(". ").next().unwrap_or(reason)
+        } else {
+            "Details im Infobereich anzeigen."
+        };
+        text(ui.notice, short);
+    } else if ui.last.split("\r\n").nth(2).is_some() {
+        text(ui.notice, "");
     }
 }
 
@@ -1642,12 +1653,12 @@ unsafe fn desktop(startup: bool) -> Result<(), &'static str> {
     let minimize = button("Minimieren", MINIMIZE, MINIMIZE_BOUNDS);
     let close = button("Schließen (Infobereich)", CLOSE_WINDOW, CLOSE_BOUNDS);
     let brand = label("DEUTSCHE DEADLOCK COMMUNITY", BRAND, BRAND_BOUNDS);
-    let backend_label = label("Backend", STATUS_LABEL, (80, 150, 190, 24));
-    let game_label = label("Deadlock", STATUS_LABEL, (378, 150, 190, 24));
-    let status = label("Verbindung wird hergestellt …", BACKEND, (40, 184, 254, 46));
-    let game = label("Spielstatus wird geprüft …", GAME, (338, 184, 254, 46));
-    let connection = label("Verbindung", SECTION, (80, 278, 512, 32));
-    let saved = label("Schlüssel wird geprüft …", SUBTLE, (40, 310, 552, 20));
+    let backend_label = label("Backend", STATUS_LABEL, BACKEND_LABEL_BOUNDS);
+    let game_label = label("Deadlock", STATUS_LABEL, GAME_LABEL_BOUNDS);
+    let status = label("Verbindung wird hergestellt …", BACKEND, BACKEND_BOUNDS);
+    let game = label("Spielstatus wird geprüft …", GAME, GAME_BOUNDS);
+    let connection = label("Verbindung", SECTION, CONNECTION_BOUNDS);
+    let saved = label("Schlüssel wird geprüft …", SUBTLE, SAVED_BOUNDS);
     let edit = control(
         hwnd,
         "EDIT",
@@ -1657,15 +1668,15 @@ unsafe fn desktop(startup: bool) -> Result<(), &'static str> {
         EDIT_BOUNDS,
     );
     SendMessageW(edit, EM_SETLIMITTEXT, 128, 0);
-    let save = button("Verbinden", SAVE, (40, 382, 270, 38));
-    let dashboard = button("Dashboard öffnen", DASH, (322, 382, 270, 38));
-    let forget = button("Schlüssel entfernen", FORGET, (40, 430, 186, 32));
-    let notice = label("", SUBTLE, (238, 430, 354, 66));
-    let auto_label = label("Mit Windows starten", AUTO_LABEL, (80, 503, 420, 25));
+    let save = button("Verbinden", SAVE, SAVE_BOUNDS);
+    let dashboard = button("Dashboard öffnen", DASH, DASH_BOUNDS);
+    let forget = button("Schlüssel entfernen", FORGET, FORGET_BOUNDS);
+    let notice = label("", SUBTLE, NOTICE_BOUNDS);
+    let auto_label = label("Mit Windows starten", AUTO_LABEL, AUTO_LABEL_BOUNDS);
     let auto_hint = label(
         "Beim Anmelden im Hintergrund starten",
         AUTO_HINT,
-        (80, 528, 420, 21),
+        AUTO_HINT_BOUNDS,
     );
     let auto = button("Mit Windows starten · AUS", AUTO, AUTO_BOUNDS);
     let version = button(

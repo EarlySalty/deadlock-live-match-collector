@@ -11,6 +11,10 @@ pub enum SourceError {
 
 pub trait GameSource {
     fn poll(&mut self) -> Result<Option<GameSnapshot>, SourceError>;
+
+    fn diagnostic_context(&self) -> Option<(String, String)> {
+        None
+    }
 }
 
 #[cfg(test)]

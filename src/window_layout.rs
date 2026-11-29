@@ -14,6 +14,18 @@ pub(crate) const EXIT_BOUNDS: Bounds = (488, 604, 120, 30);
 pub(crate) const MINIMIZE_BOUNDS: Bounds = (544, 2, 40, 30);
 pub(crate) const CLOSE_BOUNDS: Bounds = (586, 2, 44, 30);
 pub(crate) const BRAND_BOUNDS: Bounds = (104, 38, 504, 82);
+pub(crate) const BACKEND_LABEL_BOUNDS: Bounds = (80, 150, 190, 24);
+pub(crate) const GAME_LABEL_BOUNDS: Bounds = (378, 150, 190, 24);
+pub(crate) const BACKEND_BOUNDS: Bounds = (40, 184, 254, 52);
+pub(crate) const GAME_BOUNDS: Bounds = (338, 184, 254, 52);
+pub(crate) const CONNECTION_BOUNDS: Bounds = (80, 278, 512, 32);
+pub(crate) const SAVED_BOUNDS: Bounds = (40, 310, 552, 20);
+pub(crate) const SAVE_BOUNDS: Bounds = (40, 382, 270, 38);
+pub(crate) const DASH_BOUNDS: Bounds = (322, 382, 270, 38);
+pub(crate) const FORGET_BOUNDS: Bounds = (40, 430, 186, 32);
+pub(crate) const NOTICE_BOUNDS: Bounds = (238, 430, 354, 40);
+pub(crate) const AUTO_LABEL_BOUNDS: Bounds = (80, 503, 420, 25);
+pub(crate) const AUTO_HINT_BOUNDS: Bounds = (80, 528, 420, 21);
 pub(crate) const CARDS: [Bounds; 4] = [
     (24, 130, 286, 118),
     (322, 130, 286, 118),
@@ -116,13 +128,20 @@ mod tests {
                 ));
             }
             for (card, control) in [
+                (CARDS[0], BACKEND_LABEL_BOUNDS),
+                (CARDS[0], BACKEND_BOUNDS),
+                (CARDS[1], GAME_LABEL_BOUNDS),
+                (CARDS[1], GAME_BOUNDS),
+                (CARDS[2], CONNECTION_BOUNDS),
+                (CARDS[2], SAVED_BOUNDS),
                 (CARDS[2], EDIT_BOUNDS),
+                (CARDS[2], SAVE_BOUNDS),
+                (CARDS[2], DASH_BOUNDS),
+                (CARDS[2], FORGET_BOUNDS),
+                (CARDS[2], NOTICE_BOUNDS),
+                (CARDS[3], AUTO_LABEL_BOUNDS),
+                (CARDS[3], AUTO_HINT_BOUNDS),
                 (CARDS[3], AUTO_BOUNDS),
-                (CARDS[0], (40, 184, 254, 46)),
-                (CARDS[1], (338, 184, 254, 46)),
-                (CARDS[2], (40, 382, 270, 38)),
-                (CARDS[2], (322, 382, 270, 38)),
-                (CARDS[2], (238, 430, 354, 32)),
             ] {
                 assert!(contains(card, control));
             }

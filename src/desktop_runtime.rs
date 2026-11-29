@@ -41,10 +41,11 @@ impl Phase {
             Status::ReadFailed => Phase::ReadFailed,
             Status::Outdated => Phase::Outdated,
             Status::Excluded => Phase::Excluded,
-            Status::UnknownHero => Phase::UnknownHero,
-            Status::Untrusted | Status::Unreadable | Status::InvalidBody | Status::BodyTooLarge => {
-                Phase::Incomplete
-            }
+            Status::UnknownHero(_) => Phase::UnknownHero,
+            Status::Untrusted
+            | Status::Unreadable(_)
+            | Status::InvalidBody
+            | Status::BodyTooLarge => Phase::Incomplete,
             Status::EpochExpired | Status::OldMatch => Phase::MatchOver,
             Status::CounterExhausted => Phase::Stopped,
             Status::Sending => Phase::Uploading,
@@ -65,7 +66,7 @@ impl Phase {
             Phase::Attached => "Mit Deadlock verbunden · kein Match",
             Phase::Excluded => "Match ohne Statistik-Upload · nichts gesendet",
             Phase::Incomplete => "Match erkannt · Daten unvollständig",
-            Phase::UnknownHero => "Neuer Held · Collector-Update nötig",
+            Phase::UnknownHero => "Held unbekannt · Collector-Update prüfen",
             Phase::InMatch => "Match läuft · Übertragung startet …",
             Phase::Uploading => "Live-Daten werden übertragen",
             Phase::BackendError => "Match läuft · Server-Fehler",
@@ -111,6 +112,8 @@ pub(crate) struct Runtime {
     status: String,
     phase: Phase,
     fatal: Option<String>,
+    #[cfg(all(windows, not(test)))]
+    log: crate::diagnostic_log::DiagnosticLog,
 }
 impl Runtime {
     pub(crate) fn new(token: Option<Zeroizing<String>>) -> Self {
@@ -128,6 +131,8 @@ impl Runtime {
             status: "Warte auf Deadlock.".into(),
             phase: Phase::Closed,
             fatal: None,
+            #[cfg(all(windows, not(test)))]
+            log: crate::diagnostic_log::DiagnosticLog::new(),
         }
     }
     #[cfg(windows)]
@@ -135,6 +140,8 @@ impl Runtime {
         self.phase
     }
     fn show(&mut self, phase: Phase, status: impl Into<String>) -> &str {
+        #[cfg(all(windows, not(test)))]
+        self.log.phase(phase);
         self.phase = phase;
         self.status = status.into();
         &self.status
@@ -205,9 +212,13 @@ impl Runtime {
             self.announcer = Announcer::new();
         }
         if pid.is_none() {
+            #[cfg(all(windows, not(test)))]
+            self.log.observation(None);
             return self.show(Phase::Closed, "Wartemodus – Deadlock ist geschlossen.");
         }
         let Some(token) = self.token.clone() else {
+            #[cfg(all(windows, not(test)))]
+            self.log.observation(None);
             return self.show(
                 Phase::NoKey,
                 "Deadlock läuft – bitte Verbindungsschlüssel speichern.",
@@ -231,6 +242,8 @@ impl Runtime {
             },
         };
         let observed = read(source.as_mut(), &mut self.writer);
+        #[cfg(all(windows, not(test)))]
+        self.log.observation(observed.as_ref().err());
         if observed.is_ok() {
             self.announcer.confirm_attach();
         }
