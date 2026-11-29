@@ -12,7 +12,7 @@ directory keeps the upstream `LICENSE-MIT` and `LICENSE-APACHE` files unchanged.
 
 ## What was trimmed
 
-Only removals; no reading logic was rewritten.
+Only removals and the three local changes listed below; no reading logic was rewritten.
 
 - Workspace: the upstream workspace manifest, apps (`dlrs`, overlay) and every crate the
   reader path does not need (`deadlock-events`, `deadlock-walker`, `deadlock-replay`,
@@ -34,8 +34,12 @@ Only removals; no reading logic was rewritten.
   No VPK reader, no `source2` and no network client are compiled.
 - `deadlock-core`: removed the upstream `tests/workspace_hygiene.rs`, which checks files
   of the upstream workspace that are not copied.
-- `deadlock-memory`: unchanged. Its `mock` feature stays off for the shipped binary and
-  is only switched on through dev-dependencies for tests.
+- `deadlock-memory`: `Process::open` is private, so the Windows backend can only open the
+  game through `attach` with `ACCESS_READ`, and a test pins that mask to `0x410`. Its
+  `mock` feature stays off for the shipped binary and is only switched on through
+  dev-dependencies for tests.
+- `deadlock-reader`: the tests `overridden_class_names_stay_pinned` and `overrides_stick`
+  build their `Tunables` with struct update syntax instead of a clippy `allow`.
 
 ## Refreshing
 
