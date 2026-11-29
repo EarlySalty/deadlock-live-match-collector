@@ -1,16 +1,14 @@
-//! Narrow polling boundary: only currently observed, permitted game values.
 use crate::game_model::GameSnapshot;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceError {
-    Unavailable,
-    Unauthorized,
+    NotRunning,
+    AttachFailed,
+    ReadFailed,
     Incompatible,
     InvalidSample,
 }
 
-/// No cached replay. No raw game data or arbitrary I/O in this interface.
-/// Authorization and visibility must be established before returning a sample.
 pub trait GameSource {
     fn poll(&mut self) -> Result<Option<GameSnapshot>, SourceError>;
 }
@@ -53,9 +51,9 @@ mod tests {
                 provenance: Provenance::Authorized,
                 ..Default::default()
             })),
-            Err(SourceError::Unauthorized),
+            Err(SourceError::AttachFailed),
             Ok(None),
-            Err(SourceError::Unavailable),
+            Err(SourceError::ReadFailed),
             Err(SourceError::Incompatible),
             Err(SourceError::InvalidSample),
         ]);
@@ -63,9 +61,9 @@ mod tests {
             source.poll().unwrap().unwrap().provenance,
             Provenance::Synthetic
         );
-        assert_eq!(source.poll(), Err(SourceError::Unauthorized));
+        assert_eq!(source.poll(), Err(SourceError::AttachFailed));
         assert_eq!(source.poll(), Ok(None));
-        assert_eq!(source.poll(), Err(SourceError::Unavailable));
+        assert_eq!(source.poll(), Err(SourceError::ReadFailed));
         assert_eq!(source.poll(), Err(SourceError::Incompatible));
         assert_eq!(source.poll(), Err(SourceError::InvalidSample));
         assert_eq!(source.poll(), Ok(None));

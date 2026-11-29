@@ -1,7 +1,5 @@
-// Library tests against the actual implementation and independent contract oracle.
-// Synthetic provenance is accepted only when the library is compiled with cfg(test).
 #[path = "contract.rs"]
-mod contract;
+pub(crate) mod contract;
 use crate::{game_model::*, limits, telemetry};
 use serde_json::{json, Value};
 

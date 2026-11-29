@@ -1,9 +1,90 @@
-//! Source-independent lifecycle; all observation and transport remain fail-closed.
 use super::*;
 use std::time::Instant;
 use zeroize::Zeroizing;
 
 pub(crate) const IDLE: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Phase {
+    CheckFailed,
+    Closed,
+    NoKey,
+    Attaching,
+    AttachFailed,
+    ReadFailed,
+    Outdated,
+    Attached,
+    Excluded,
+    Incomplete,
+    InMatch,
+    Uploading,
+    BackendError,
+    MatchOver,
+    Stopped,
+}
+
+impl Phase {
+    fn of(status: &Status) -> Self {
+        match status {
+            Status::Waiting => Phase::Attached,
+            Status::GameClosed => Phase::Attaching,
+            Status::AttachFailed => Phase::AttachFailed,
+            Status::ReadFailed => Phase::ReadFailed,
+            Status::Outdated => Phase::Outdated,
+            Status::Excluded => Phase::Excluded,
+            Status::Untrusted | Status::Unreadable | Status::InvalidBody | Status::BodyTooLarge => {
+                Phase::Incomplete
+            }
+            Status::EpochExpired | Status::OldMatch => Phase::MatchOver,
+            Status::CounterExhausted => Phase::Stopped,
+            Status::Sending => Phase::Uploading,
+            Status::Rejected(_) | Status::Unreachable => Phase::BackendError,
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Phase::CheckFailed => "Spielstatus nicht verfügbar",
+            Phase::Closed => "Wartet auf Deadlock",
+            Phase::NoKey => "Deadlock läuft · Schlüssel fehlt",
+            Phase::Attaching => "Deadlock läuft · Spiel wird verbunden …",
+            Phase::AttachFailed => "Spiel nicht lesbar · Rechte oder Update prüfen",
+            Phase::ReadFailed => "Spieldaten gerade nicht lesbar",
+            Phase::Outdated => "Spielversion nicht unterstützt · Update prüfen",
+            Phase::Attached => "Mit Deadlock verbunden · kein Match",
+            Phase::Excluded => "Match ohne Statistik-Upload · nichts gesendet",
+            Phase::Incomplete => "Match erkannt · Daten unvollständig",
+            Phase::InMatch => "Match läuft · Übertragung startet …",
+            Phase::Uploading => "Live-Daten werden übertragen",
+            Phase::BackendError => "Match läuft · Server-Fehler",
+            Phase::MatchOver => "Match beendet · wartet auf das nächste",
+            Phase::Stopped => "Übertragung gestoppt",
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn connection_state(self) -> &'static str {
+        match self {
+            Phase::Closed => "waiting_for_game",
+            Phase::CheckFailed
+            | Phase::NoKey
+            | Phase::Attaching
+            | Phase::AttachFailed
+            | Phase::ReadFailed
+            | Phase::Outdated => "waiting_for_source",
+            Phase::Attached
+            | Phase::Excluded
+            | Phase::Incomplete
+            | Phase::InMatch
+            | Phase::Uploading
+            | Phase::BackendError
+            | Phase::MatchOver
+            | Phase::Stopped => "running",
+        }
+    }
+}
+
 pub(crate) struct Runtime {
     pid: Option<u32>,
     source: Option<Box<dyn GameSource>>,
@@ -14,7 +95,9 @@ pub(crate) struct Runtime {
     session_next: Instant,
     pacing: RetryPacing,
     next: Instant,
+    announcer: Announcer,
     status: String,
+    phase: Phase,
     fatal: Option<String>,
 }
 impl Runtime {
@@ -29,19 +112,26 @@ impl Runtime {
             session_next: Instant::now(),
             pacing: RetryPacing::new(),
             next: Instant::now(),
+            announcer: Announcer::new(),
             status: "Warte auf Deadlock.".into(),
+            phase: Phase::Closed,
             fatal: None,
         }
     }
     #[cfg(windows)]
-    pub(crate) fn connection_state(&self) -> &'static str {
-        if self.pid.is_none() {
-            "waiting_for_game"
-        } else if self.source.is_none() {
-            "waiting_for_source"
-        } else {
-            "running"
-        }
+    pub(crate) fn phase(&self) -> Phase {
+        self.phase
+    }
+    fn show(&mut self, phase: Phase, status: impl Into<String>) -> &str {
+        self.phase = phase;
+        self.status = status.into();
+        &self.status
+    }
+    fn announce(&mut self, status: Status) -> &str {
+        self.announcer.observe(status);
+        let shown = self.announcer.shown();
+        let (phase, message) = (Phase::of(shown), shown.message());
+        self.show(phase, message)
     }
     pub(crate) fn set_token(&mut self, token: Option<Zeroizing<String>>) {
         if self.token.as_deref() == token.as_deref() {
@@ -49,6 +139,7 @@ impl Runtime {
         }
         self.token = token;
         self.status = "Spielstatus wird neu geprüft.".into();
+        self.announcer = Announcer::new();
         self.client = None;
         self.source = None;
         self.writer = Writer::new();
@@ -84,10 +175,11 @@ impl Runtime {
                 self.source = None;
                 self.client = None;
                 self.pid = None;
-                self.status =
-                    "Deadlock-Prozessprüfung fehlgeschlagen. Keine Übertragung; erneuter Versuch."
-                        .into();
-                return &self.status;
+                self.announcer = Announcer::new();
+                return self.show(
+                    Phase::CheckFailed,
+                    "Deadlock-Prozessprüfung fehlgeschlagen. Keine Übertragung; erneuter Versuch.",
+                );
             }
         };
         if pid != self.pid {
@@ -96,75 +188,83 @@ impl Runtime {
             self.pid = pid;
             self.next = now;
             self.pacing = RetryPacing::new();
+            self.announcer = Announcer::new();
         }
         if pid.is_none() {
-            self.status = "Wartemodus – Deadlock ist geschlossen.".into();
-            return &self.status;
+            return self.show(Phase::Closed, "Wartemodus – Deadlock ist geschlossen.");
         }
-        if self.token.is_none() {
-            self.status = "Deadlock läuft – bitte Verbindungsschlüssel speichern.".into();
-            return &self.status;
-        }
-        if let Some(fatal) = &self.fatal {
-            self.status = fatal.clone();
-            return &self.status;
+        let Some(token) = self.token.clone() else {
+            return self.show(
+                Phase::NoKey,
+                "Deadlock läuft – bitte Verbindungsschlüssel speichern.",
+            );
+        };
+        if let Some(fatal) = self.fatal.clone() {
+            return self.show(Phase::Stopped, fatal);
         }
         if now < self.next {
             return &self.status;
         }
-        if self.source.is_none() {
-            match open() {
-                Ok(source) => self.source = Some(source),
+        let source = match &mut self.source {
+            Some(source) => source,
+            empty => match open() {
+                Ok(source) => empty.insert(source),
                 Err(error) => {
-                    self.status = source_status(error).message();
                     self.next = now + Duration::from_secs(5);
-                    return &self.status;
+                    let status = source_status(error);
+                    return self.show(Phase::of(&status), status.message());
                 }
-            }
-        }
-        let (status, hint) = match read(self.source.as_mut().unwrap().as_mut(), &mut self.writer) {
+            },
+        };
+        let (status, hint) = match read(source.as_mut(), &mut self.writer) {
             Ok(_) if !self.leased => {
                 if now < self.session_next {
-                    self.status = "Warte auf sichere Server-Sitzung; kein Upload.".into();
-                    return &self.status;
+                    return self.show(
+                        Phase::InMatch,
+                        "Warte auf sichere Server-Sitzung; kein Upload.",
+                    );
                 }
-                match acquire(&mut self.client, self.token.as_ref().unwrap()) {
+                match acquire(&mut self.client, &token) {
                     Ok(SessionReply::Granted(grant)) => {
                         self.writer.id = grant.writer_id;
                         self.writer.sequence = grant.next_sequence - 1;
-                        // The current eligible match has already been observed. Its first
-                        // upload must use the server-reserved next epoch, not increment it.
                         self.writer.epoch = grant.next_match_epoch;
                         self.leased = true;
                         self.pacing = RetryPacing::new();
                         self.next = now.max(Instant::now()) + PERIOD;
-                        self.status =
-                            "Server-Sitzung bestätigt; warte auf frische Spielwerte.".into();
+                        return self.show(
+                            Phase::InMatch,
+                            "Server-Sitzung bestätigt; warte auf frische Spielwerte.",
+                        );
                     }
                     Ok(SessionReply::Wait(delay)) => {
                         self.session_next = now.max(Instant::now()) + delay;
                         self.next = self.session_next;
-                        self.status = "Server-Sitzung noch nicht verfügbar; erneuter Versuch ohne Schlüsselwechsel.".into();
+                        return self.show(
+                            Phase::InMatch,
+                            "Server-Sitzung noch nicht verfügbar; erneuter Versuch ohne Schlüsselwechsel.",
+                        );
                     }
                     Err(SendError::Setup(reason)) => {
-                        self.status = reason.into();
                         self.next = now + Duration::from_secs(10);
+                        return self.show(Phase::BackendError, reason);
                     }
-                    Err(SendError::Fatal(error)) => self.stop_fatal(error),
+                    Err(SendError::Fatal(error)) => {
+                        self.stop_fatal(error);
+                        return &self.status;
+                    }
                 }
-                return &self.status;
             }
             Ok(observation) => match self.writer.packet(observation) {
-                Ok(data) => match send(&mut self.client, self.token.as_ref().unwrap(), &data) {
+                Ok(data) => match send(&mut self.client, &token, &data) {
                     Ok((Status::EpochExpired, hint)) => {
                         self.writer.expire_current();
                         (Status::EpochExpired, hint)
                     }
                     Ok(result) => result,
                     Err(SendError::Setup(reason)) => {
-                        self.status = reason.into();
                         self.next = now + Duration::from_secs(10);
-                        return &self.status;
+                        return self.show(Phase::BackendError, reason);
                     }
                     Err(SendError::Fatal(error)) => {
                         self.stop_fatal(error);
@@ -173,23 +273,15 @@ impl Runtime {
                 },
                 Err(status) => (status, None),
             },
-            Err(status) => {
-                if matches!(
-                    status,
-                    Status::Blocked | Status::ReadFailed | Status::Outdated
-                ) {
-                    self.source = None;
-                }
-                (status, None)
-            }
+            Err(status) => (status, None),
         };
+        self.next = now + self.pacing.after(&status, hint);
         if status == Status::CounterExhausted {
             self.fatal = Some(status.message());
             self.source = None;
+            return self.show(Phase::Stopped, status.message());
         }
-        self.next = now + self.pacing.after(&status, hint);
-        self.status = status.message();
-        &self.status
+        self.announce(status)
     }
     fn stop_fatal(&mut self, error: FatalUpload) {
         let message = match error {
@@ -198,7 +290,7 @@ impl Runtime {
             FatalUpload::ObsoleteApi => error.message(),
         };
         self.fatal = Some(message.into());
-        self.status = message.into();
+        self.show(Phase::Stopped, message);
         self.source = None;
         self.client = None;
     }
@@ -231,11 +323,15 @@ enum SessionReply {
     Wait(Duration),
 }
 
-fn acquire_live(client: &mut Option<Client>, token: &str) -> Result<SessionReply, SendError> {
-    if client.is_none() {
-        *client = Some(desktop_client().map_err(SendError::Setup)?);
+fn live_client(client: &mut Option<Client>) -> Result<&Client, SendError> {
+    match client {
+        Some(client) => Ok(client),
+        empty => Ok(empty.insert(desktop_client().map_err(SendError::Setup)?)),
     }
-    request_session(client.as_ref().unwrap(), ENDPOINT, token).map_err(SendError::Fatal)
+}
+
+fn acquire_live(client: &mut Option<Client>, token: &str) -> Result<SessionReply, SendError> {
+    request_session(live_client(client)?, ENDPOINT, token).map_err(SendError::Fatal)
 }
 
 fn request_session(
@@ -244,7 +340,6 @@ fn request_session(
     token: &str,
 ) -> Result<SessionReply, FatalUpload> {
     use std::io::Read;
-    // A lost or malformed success response may already have reserved a lease.
     let wait = || Ok(SessionReply::Wait(MAX_RETRY));
     let Ok(response) = client
         .post(format!("{endpoint}/session"))
@@ -310,18 +405,40 @@ fn send_live(
     token: &str,
     data: &Payload,
 ) -> Result<(Status, Option<Duration>), SendError> {
-    if client.is_none() {
-        *client = Some(desktop_client().map_err(SendError::Setup)?);
-    }
-    upload(client.as_ref().unwrap(), ENDPOINT, token, data).map_err(SendError::Fatal)
+    upload(live_client(client)?, ENDPOINT, token, data).map_err(SendError::Fatal)
 }
-// A key check is independent of the game source and cannot reserve a writer
-// or upload any match values. Keep the same HTTPS and redirect policy.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Backend {
+    NoKey,
+    Checking,
+    Connected,
+    KeyRejected,
+    Obsolete,
+    Busy,
+    Failed,
+    Unreachable,
+}
+#[cfg(windows)]
+impl Backend {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Backend::NoKey => "Nicht eingerichtet",
+            Backend::Checking => "Verbindung wird hergestellt …",
+            Backend::Connected => "Verbunden · Schlüssel bestätigt",
+            Backend::KeyRejected => "Ungültiger Schlüssel",
+            Backend::Obsolete => "API nicht unterstützt",
+            Backend::Busy => "Server vorübergehend nicht verfügbar",
+            Backend::Failed => "Verbindung fehlgeschlagen",
+            Backend::Unreachable => "Server nicht erreichbar",
+        }
+    }
+}
 #[cfg(windows)]
 pub(crate) struct ConnectionProbe {
     client: Option<Client>,
     next: Instant,
-    status: &'static str,
+    status: Backend,
 }
 #[cfg(windows)]
 impl ConnectionProbe {
@@ -329,39 +446,40 @@ impl ConnectionProbe {
         Self {
             client: None,
             next: Instant::now(),
-            status: "Backend: Verbindung wird geprüft …",
+            status: Backend::Checking,
         }
     }
-    pub(crate) fn tick(&mut self, token: Option<&str>, state: &'static str) -> &'static str {
+    pub(crate) fn tick(&mut self, token: Option<&str>, state: &'static str) -> Backend {
         let Some(token) = token else {
-            return "Backend: kein Schlüssel gespeichert.";
+            return Backend::NoKey;
         };
         let now = Instant::now();
         if now < self.next {
             return self.status;
         }
         self.next = now + Duration::from_secs(15);
-        if self.client.is_none() {
-            match desktop_client() {
-                Ok(client) => self.client = Some(client),
-                Err(message) => {
-                    self.status = message;
+        let client = match &mut self.client {
+            Some(client) => client,
+            empty => match desktop_client() {
+                Ok(client) => empty.insert(client),
+                Err(_) => {
+                    self.status = Backend::Failed;
                     return self.status;
                 }
-            }
-        }
-        self.status = match probe_status(self.client.as_ref().unwrap(), ENDPOINT, token, state) {
+            },
+        };
+        self.status = match probe_status(client, ENDPOINT, token, state) {
             Ok(code) => match code {
-                204 => "Backend: verbunden · Schlüssel bestätigt.",
-                401 => "Backend: Schlüssel abgelehnt. Bitte im Dashboard erneuern.",
-                410 => "Backend: API nicht mehr unterstützt. Bitte App aktualisieren.",
+                204 => Backend::Connected,
+                401 => Backend::KeyRejected,
+                410 => Backend::Obsolete,
                 429 | 503 => {
                     self.next = now + Duration::from_secs(60);
-                    "Backend: vorübergehend nicht verfügbar. Erneuter Versuch folgt."
+                    Backend::Busy
                 }
-                _ => "Backend: Verbindung fehlgeschlagen. Erneuter Versuch folgt.",
+                _ => Backend::Failed,
             },
-            Err(_) => "Backend: nicht verbunden. Erneuter Versuch folgt.",
+            Err(_) => Backend::Unreachable,
         };
         self.status
     }
@@ -435,24 +553,50 @@ mod tests {
         assert!(r.client.is_none());
     }
     #[test]
-    fn missing_source_waits_without_network_and_retries() {
+    fn unopenable_source_waits_without_network_and_retries() {
         let now = Instant::now();
         let mut r = Runtime::new(Some(Zeroizing::new("test".into())));
-        let blocked = || Err(SourceError::Unauthorized);
-        assert!(r
-            .tick(Ok(Some(1)), now, blocked)
-            .contains("Keine autorisierte"));
+        let broken = || Err(SourceError::Incompatible);
+        assert!(r.tick(Ok(Some(1)), now, broken).contains("verändert"));
+        assert_eq!(r.phase, Phase::Outdated);
         assert!(r
             .tick(Ok(Some(1)), now + IDLE, || panic!())
-            .contains("Keine autorisierte"));
+            .contains("verändert"));
         assert!(r
-            .tick(Ok(Some(1)), now + Duration::from_secs(5), blocked)
-            .contains("Keine autorisierte"));
+            .tick(Ok(Some(1)), now + Duration::from_secs(5), broken)
+            .contains("verändert"));
         assert!(r.client.is_none());
         r.set_token(None);
         assert!(r
             .tick(Ok(Some(1)), now + Duration::from_secs(6), || panic!())
             .contains("Verbindungsschlüssel"));
+        assert_eq!(r.phase, Phase::NoKey);
+    }
+
+    #[test]
+    fn source_states_reach_the_phase_only_after_the_announcer_accepts_them() {
+        let now = Instant::now();
+        let mut r = Runtime::new(Some(Zeroizing::new("test".into())));
+        let source = || {
+            Ok(Box::new(game_source::SyntheticSource::new(vec![
+                Err(SourceError::AttachFailed),
+                Err(SourceError::AttachFailed),
+                Err(SourceError::AttachFailed),
+                Ok(None),
+            ])) as Box<dyn GameSource>)
+        };
+        r.tick(Ok(Some(1)), now, source);
+        assert_eq!(r.phase, Phase::Attached);
+        r.tick(Ok(Some(1)), now + PERIOD, || panic!());
+        assert_eq!(r.phase, Phase::Attached);
+        assert!(r
+            .tick(Ok(Some(1)), now + PERIOD * 2, || panic!())
+            .contains("nicht zum Lesen öffnen"));
+        assert_eq!(r.phase, Phase::AttachFailed);
+        r.tick(Ok(Some(1)), now + PERIOD * 3, || panic!());
+        assert_eq!(r.phase, Phase::AttachFailed);
+        r.tick(Ok(None), now + PERIOD * 4, || panic!());
+        assert_eq!(r.phase, Phase::Closed);
     }
     #[test]
     fn detection_failure_drops_source_and_does_not_send() {
@@ -709,9 +853,9 @@ mod tests {
             ],
             ..Default::default()
         };
-        r.leased = true; // This test isolates post-handshake transport retries.
+        r.leased = true;
         let mut first = None;
-        assert!(r
+        assert!(!r
             .tick_with(
                 Ok(Some(1)),
                 now,
@@ -726,6 +870,7 @@ mod tests {
                 }
             )
             .contains("nicht erreichbar"));
+        assert_eq!(r.phase, Phase::Attached);
         r.tick_with(Ok(Some(1)), now + IDLE, || panic!(), |_, _, _| panic!());
         assert!(r
             .tick_with(
@@ -742,6 +887,7 @@ mod tests {
                 }
             )
             .contains("bestätigt"));
+        assert_eq!(r.phase, Phase::Uploading);
         assert!(r
             .tick_with(
                 Ok(Some(1)),
@@ -750,6 +896,7 @@ mod tests {
                 |_, _, _| Err(SendError::Fatal(FatalUpload::KeyRejected))
             )
             .contains("abgelehnt"));
+        assert_eq!(r.phase, Phase::Stopped);
         r.tick_with(
             Ok(Some(1)),
             now + Duration::from_secs(15),

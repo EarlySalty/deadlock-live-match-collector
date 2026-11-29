@@ -32,13 +32,13 @@ jobs:
         run: |
           args=()
           if [[ "${{ matrix.features }}" == all ]]; then args+=(--all-features); fi
-          cargo clippy --locked --all-targets "${args[@]}" -- -D warnings
+          cargo clippy --locked --workspace --all-targets "${args[@]}" -- -D warnings
       - name: Unit, contract, wire and negative CLI tests
         if: success() || failure()
         run: |
           args=()
           if [[ "${{ matrix.features }}" == all ]]; then args+=(--all-features); fi
-          cargo test --locked --all-targets "${args[@]}"
+          cargo test --locked --workspace --all-targets "${args[@]}"
   packaging:
     runs-on: ubuntu-24.04
     steps:

@@ -5,7 +5,6 @@ from check_pe import check
 
 
 def header():
-    # Minimal header-only fixture, deliberately not an executable.
     data = bytearray(512)
     data[:2] = b"MZ"
     struct.pack_into("<I", data, 0x3C, 128)
@@ -34,3 +33,11 @@ class CheckPeTests(unittest.TestCase):
         struct.pack_into("<I", data, 428, 0xE0000020)
         with self.assertRaises(ValueError):
             check(data)
+
+    def test_reject_process_write_apis(self):
+        for name in [b"WriteProcessMemory", b"CreateRemoteThread", b"VirtualProtectEx"]:
+            with self.subTest(name=name):
+                data = header()
+                data[300:300 + len(name) + 2] = b"\0" + name + b"\0"
+                with self.assertRaises(ValueError):
+                    check(data)

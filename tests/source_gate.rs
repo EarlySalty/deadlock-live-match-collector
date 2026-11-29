@@ -1,11 +1,9 @@
-//! Black-box proof: neither regular nor internal-test binaries solicit a key without
-//! an authorized source. No real network or game access in this test.
 #[cfg(not(windows))]
 use std::process::{Command, Stdio};
 
 #[cfg(not(windows))]
 #[test]
-fn binary_stops_before_key_input_when_source_not_authorized() {
+fn binary_opens_the_reader_then_refuses_a_missing_key_without_starting() {
     let output = Command::new(env!("CARGO_BIN_EXE_live-match-collector"))
         .stdin(Stdio::null())
         .output()
@@ -13,10 +11,11 @@ fn binary_stops_before_key_input_when_source_not_authorized() {
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("Keine autorisierte Deadlock-Live-Datenquelle"));
-    assert!(!stderr.contains("Verbindungsschlüssel"));
-    assert!(!stderr.contains("Warte auf ein laufendes"));
+    assert!(!stderr.contains("Keine autorisierte"));
+    assert!(!stderr.contains("verändert"));
+    assert!(!stderr.contains("Beenden mit Strg+C"));
 }
+
 #[cfg(not(windows))]
 #[test]
 fn binary_rejects_arguments_before_source_or_key_input() {
@@ -33,20 +32,26 @@ fn binary_rejects_arguments_before_source_or_key_input() {
 }
 
 #[test]
-fn library_source_gate_remains_closed_and_production_rejects_synthetic_provenance() {
+fn reader_source_opens_and_never_yields_data_without_an_attached_game() {
+    use live_match_collector::{
+        game_source::{GameSource, SourceError},
+        reader_source::ReaderSource,
+    };
+    let mut source = ReaderSource::open().expect("bundled hero catalog parses");
+    assert!(matches!(
+        source.poll(),
+        Err(SourceError::NotRunning | SourceError::AttachFailed)
+    ));
+}
+
+#[test]
+fn production_rejects_synthetic_and_unknown_provenance() {
     use live_match_collector::{
         game_model::{
             Eligibility, GameMode, GameSnapshot, MatchContext, PlayerSample, Provenance, Team,
         },
-        game_source::{GameSource, SourceError},
-        independent_source::BlockedSource,
         telemetry,
     };
-    assert!(matches!(
-        BlockedSource::open(),
-        Err(SourceError::Unauthorized)
-    ));
-    assert_eq!(BlockedSource.poll(), Err(SourceError::Unauthorized));
     let mut snapshot = GameSnapshot {
         match_token: Some(1),
         context: MatchContext::LivePlaying,

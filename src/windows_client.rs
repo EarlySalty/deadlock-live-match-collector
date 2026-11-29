@@ -1,7 +1,6 @@
-//! Native per-user desktop application. No service, injection or elevation.
 use crate::{
     desktop_runtime::{ConnectionProbe, Runtime, IDLE},
-    independent_source::open_source,
+    reader_source::open_source,
     secret,
     window_layout::{
         centered, ink_baseline, scale, AUTO_BOUNDS, BRAND_BOUNDS, CAPTION_H, CARDS, CLIENT_H,
@@ -232,39 +231,13 @@ fn worker(
     let mut runtime = Runtime::new(key);
     loop {
         let pid = detect();
-        let game = runtime.tick(pid, Instant::now(), open_source).to_owned();
-        let state = if pid.is_err() {
-            "running"
-        } else {
-            runtime.connection_state()
-        };
-        let connection = probe.tick(token.as_deref().map(String::as_str), state);
-        let backend = match connection {
-            "Backend: kein Schlüssel gespeichert." => "Nicht eingerichtet",
-            "Backend: verbunden · Schlüssel bestätigt." => "Verbunden · Schlüssel bestätigt",
-            "Backend: Schlüssel abgelehnt. Bitte im Dashboard erneuern." => "Ungültiger Schlüssel",
-            "Backend: API nicht mehr unterstützt. Bitte App aktualisieren." => {
-                "API nicht unterstützt"
-            }
-            "Backend: Verbindung wird geprüft …" => "Verbindung wird hergestellt …",
-            "Backend: nicht verbunden. Erneuter Versuch folgt." => "Server nicht erreichbar",
-            _ => "Verbindung fehlgeschlagen",
-        };
-        let game = match pid {
-            Err(()) => "Spielstatus nicht verfügbar",
-            Ok(None) => "Wartet auf Deadlock",
-            Ok(Some(_))
-                if backend == "Verbunden · Schlüssel bestätigt"
-                    && game.starts_with("Der Server hat Live-Daten bestätigt.") =>
-            {
-                "Live-Daten werden übertragen"
-            }
-            Ok(Some(_)) if state == "waiting_for_source" && token.is_some() => {
-                "Wartet auf Spielquelle"
-            }
-            Ok(Some(_)) => "Deadlock läuft",
-        };
-        let next = format!("{backend}\r\n{game}");
+        runtime.tick(pid, Instant::now(), open_source);
+        let phase = runtime.phase();
+        let backend = probe.tick(
+            token.as_deref().map(String::as_str),
+            phase.connection_state(),
+        );
+        let next = format!("{}\r\n{}", backend.label(), phase.label());
         if let Ok(mut shared) = status.lock() {
             if shared.0 == generation {
                 shared.1 = next;
@@ -1012,10 +985,7 @@ fn show_status(ui: &Ui, status: &str) {
     let (backend, game) = status
         .split_once("\r\n")
         .unwrap_or((status, "Spielstatus wird geprüft …"));
-    text(
-        ui.status,
-        backend.strip_prefix("Backend: ").unwrap_or(backend),
-    );
+    text(ui.status, backend);
     text(ui.game, game);
 }
 
