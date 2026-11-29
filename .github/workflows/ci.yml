@@ -21,7 +21,7 @@ jobs:
       matrix:
         features: [default, all]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -39,10 +39,23 @@ jobs:
           args=()
           if [[ "${{ matrix.features }}" == all ]]; then args+=(--all-features); fi
           cargo test --locked --workspace --all-targets "${args[@]}"
+      - name: Doctests
+        if: success() || failure()
+        run: |
+          args=()
+          if [[ "${{ matrix.features }}" == all ]]; then args+=(--all-features); fi
+          cargo test --locked --workspace --doc "${args[@]}"
+      - name: Windows target clippy
+        if: success() || failure()
+        run: |
+          rustup target add x86_64-pc-windows-gnu
+          args=()
+          if [[ "${{ matrix.features }}" == all ]]; then args+=(--all-features); fi
+          cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-gnu "${args[@]}" -- -D warnings
   packaging:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -54,7 +67,7 @@ jobs:
   dependency:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -68,7 +81,7 @@ jobs:
           python3 -B packaging/dependency_evidence.py dist --verify
       - name: Retain text-only evidence
         if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: dependency-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 90
@@ -80,7 +93,7 @@ jobs:
   audit:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -93,7 +106,7 @@ jobs:
           exit "$status"
       - name: Retain text-only evidence
         if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: audit-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 90
@@ -103,7 +116,7 @@ jobs:
   secrets:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -122,7 +135,7 @@ jobs:
           exit "$status"
       - name: Retain secret scan status only
         if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: gitleaks-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 90
@@ -131,7 +144,7 @@ jobs:
   workflow-lint:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -146,7 +159,7 @@ jobs:
   windows:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -177,7 +190,7 @@ jobs:
           python3 packaging/release_assets.py notices "$ARCHIVE"
       - name: Retain text-only evidence
         if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: windows-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 90
@@ -194,7 +207,7 @@ jobs:
   native-render:
     runs-on: windows-2025
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - name: Locate Windows SDK resource compiler
