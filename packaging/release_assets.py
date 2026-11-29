@@ -12,6 +12,8 @@ EVIDENCE = (
     "audit-status.txt", "reproducibility.txt", "pe-evidence.txt",
 )
 NOTICES = Path(__file__).resolve().parent / "third-party-notices.zip"
+VERSIONED_TEXTS = tuple(Path(__file__).resolve().parent / name
+                        for name in ("release-notes.md", "Anleitung-Direkt.md", "Anleitung.txt"))
 
 
 def checked_file(path):
@@ -79,12 +81,22 @@ def verify_assets(archive, dist=Path("dist"), notices=NOTICES):
     return [exe]
 
 
-def download_notes(archive, repo, tag, run, artifact, dist=Path("dist"), notices=NOTICES):
+def verify_versioned_texts(tag, texts=VERSIONED_TEXTS):
+    version = tag.removeprefix("v")
+    for path in texts:
+        first = checked_file(Path(path)).read_text(encoding="utf-8").splitlines()[0]
+        if not re.search(rf"(?<![0-9.]){re.escape(version)}(?![0-9.])", first):
+            raise ValueError(f"{Path(path).name} does not name version {version}")
+
+
+def download_notes(archive, repo, tag, run, artifact, dist=Path("dist"), notices=NOTICES,
+                   texts=VERSIONED_TEXTS):
     if (repo != "EarlySalty/deadlock-live-match-collector"
             or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag)
             or not re.fullmatch(r"[1-9][0-9]*", run)
             or not re.fullmatch(r"[1-9][0-9]*", artifact)):
         raise ValueError("Invalid release or evidence coordinates")
+    verify_versioned_texts(tag, texts)
     exe, = verify_assets(archive, dist, notices)
     base = f"https://github.com/{repo}"
     source = f"{base}/blob/{tag}"

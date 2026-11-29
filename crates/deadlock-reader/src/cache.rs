@@ -314,11 +314,12 @@ mod tests {
         }
     }
 
-    #[allow(clippy::field_reassign_with_default)]
     #[test]
     fn overridden_class_names_stay_pinned() {
-        let mut t = Tunables::default();
-        t.urn_classes = vec!["C_CitadelItemPickupIdol_V2".to_string()];
+        let t = Tunables {
+            urn_classes: vec!["C_CitadelItemPickupIdol_V2".to_string()],
+            ..Tunables::default()
+        };
         assert!(is_pinned("C_CitadelItemPickupIdol_V2", &t));
         assert!(
             !is_pinned("C_CitadelItemPickupIdol", &t),

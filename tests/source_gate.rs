@@ -11,7 +11,13 @@ fn binary_opens_the_reader_then_refuses_a_missing_key_without_starting() {
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(!stderr.contains("Keine autorisierte"));
+    let refusal = if cfg!(feature = "internal-test") {
+        "test-ca.pem neben der EXE erforderlich"
+    } else {
+        "Verbindungsschlüssel konnte nicht gelesen werden"
+    };
+    assert!(stderr.contains(refusal));
+    assert!(!stderr.contains("nicht direkt aus dem Spielprozess"));
     assert!(!stderr.contains("verändert"));
     assert!(!stderr.contains("Beenden mit Strg+C"));
 }

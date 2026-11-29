@@ -524,8 +524,6 @@ impl VectorFrame {
         }
     }
     pub(super) fn logo(&self, r: RECT) {
-        // Original 192px PNG converted to premultiplied BGRA,
-        // prefiltered for common physical logo sizes (not a low-res icon stretch).
         let desired = (r.right - r.left).max(1) as u32;
         let variants: [(u32, &[u8]); 10] = [
             (16, include_bytes!("../packaging/logo-pixels/logo16.bgra")),
@@ -539,10 +537,13 @@ impl VectorFrame {
             (160, include_bytes!("../packaging/logo-pixels/logo160.bgra")),
             (192, include_bytes!("../packaging/logo-pixels/logo192.bgra")),
         ];
-        let (size, data) = variants
+        let Some((size, data)) = variants
             .iter()
             .min_by_key(|(size, _)| size.abs_diff(desired))
-            .unwrap();
+        else {
+            self.failed.set(true);
+            return;
+        };
         unsafe {
             let bitmap = self.target.CreateBitmap(
                 D2D_SIZE_U {

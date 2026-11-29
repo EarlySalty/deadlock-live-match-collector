@@ -571,12 +571,13 @@ mod tests {
         }
     }
 
-    #[allow(clippy::field_reassign_with_default)]
     #[test]
     fn overrides_stick() {
-        let mut t = Tunables::default();
-        t.bridge_buff_period = 240.0;
-        t.midboss_classes = vec!["C_NPC_MidBoss_V2".to_string()];
+        let t = Tunables {
+            bridge_buff_period: 240.0,
+            midboss_classes: vec!["C_NPC_MidBoss_V2".to_string()],
+            ..Tunables::default()
+        };
         assert_eq!(t.bridge_buff_period, 240.0);
         assert!(class_in(&t.midboss_classes, "C_NPC_MidBoss_V2"));
         assert!(!class_in(&t.midboss_classes, "C_NPC_MidBoss"));

@@ -140,8 +140,7 @@ impl Process {
         None
     }
 
-    /// Open a process by pid with the given access mask.
-    pub fn open(pid: u32, access: u32) -> Result<Self> {
+    fn open(pid: u32, access: u32) -> Result<Self> {
         // SAFETY: three integer arguments. Returns a fresh handle this type then owns, or
         // null, which the caller checks.
         let handle = unsafe { OpenProcess(access, FALSE, pid) };
@@ -341,5 +340,15 @@ impl MemoryReader for Process {
             addr = next;
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod access_tests {
+    use super::ACCESS_READ;
+
+    #[test]
+    fn the_game_is_opened_with_query_and_read_rights_only() {
+        assert_eq!(ACCESS_READ, 0x0410);
     }
 }
