@@ -364,8 +364,7 @@ impl MemoryReader for Process {
 /// The address after a region, or `None` when it would not move the walk forward, so a
 /// bogus region size ends the scan instead of spinning.
 fn next_scan_address(addr: u64, base: u64, size: usize) -> Option<u64> {
-    let next = base.saturating_add(size as u64);
-    (next > addr).then_some(next)
+    base.checked_add(size as u64).filter(|next| *next > addr)
 }
 
 #[cfg(test)]
