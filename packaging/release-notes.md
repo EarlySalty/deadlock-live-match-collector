@@ -1,13 +1,12 @@
-# Deadlock Live Match Collector 0.4.1 Preview
+# Deadlock Live Match Collector 0.4.2 Preview
 
-This Windows x64 pre-release adds diagnostics and layout corrections to the live reader introduced in 0.4.0. A successful real-match upload with the current Deadlock build is not yet verified.
+This Windows x64 pre-release fixes the live reader rejecting every real match sample in 0.4.0 and 0.4.1. A successful real-match upload with the current Deadlock build is not yet verified.
 
 ## What's new
 
-- Incomplete match samples now report the first failing validation check, including roster, hero and clock failures. The window shows a short German reason and the tray menu provides more detail.
-- A local diagnostic log records version, timestamps, phase changes and sanitized validation state in the existing per-user installation folder. Each log is capped at 1 MiB with one rotated file. Player names, Steam IDs, connection keys and memory dumps are not logged.
-- The connection notice stays inside its card. Status labels use more room and wrap; UI and layout tests share the same control bounds. Native DPI rendering still needs verification.
-- The read-only process access and schema 3 upload eligibility remain unchanged. Missing game values are not estimated. The cause of the failed real-match upload in 0.4.0 is not yet confirmed.
+- Real matches were rejected as incomplete because the game lists an extra non-player row next to the twelve players and reports a player count that does not describe the roster. The reader now keeps only rows of the two playing teams and spectators, ignores spectators when bounding the scoreboard and checks the roster by its two equal team sides instead of that count.
+- Diagnostics from 0.4.1 stay in place and now log up to 64 listed rows instead of the first twelve.
+- The read-only process access and schema 3 upload eligibility remain unchanged. Missing game values are not estimated.
 
 ## What's included
 

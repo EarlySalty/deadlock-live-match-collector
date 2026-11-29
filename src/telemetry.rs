@@ -434,7 +434,8 @@ impl Payload {
 /// Bounds core input before roster traversal; optional groups are bounded independently
 /// and become unavailable instead of inventing values.
 fn bounded_snapshot(s: &GameSnapshot) -> bool {
-    s.players.len() <= limits::SCOREBOARD_ROWS
+    s.players.len() <= limits::PLAYER_ROWS
+        && s.players.iter().filter(|row| !row.is_spectator).count() <= limits::SCOREBOARD_ROWS
         && s.local_hero_name
             .as_ref()
             .is_none_or(|name| name.len() <= limits::HERO_NAME_BYTES + 16)
@@ -502,7 +503,7 @@ pub(crate) fn snapshot_diagnostic(s: &GameSnapshot) -> (String, String) {
     };
     let mut state = format!("match_token={token} eligibility={:?} players={} expected_count={expected}:{:?} hero_name={hero} playing_seconds={clock}", s.eligibility, s.players.len(), s.expected_player_count);
     use std::fmt::Write as _;
-    for (index, row) in s.players.iter().take(limits::SCOREBOARD_ROWS).enumerate() {
+    for (index, row) in s.players.iter().take(limits::PLAYER_ROWS).enumerate() {
         let slot = match row.slot {
             None => "empty",
             Some(n) if limits::SLOTS.contains(&n) => "present",
@@ -571,8 +572,8 @@ fn complete_roster(s: &GameSnapshot, player: &PlayerSample) -> Result<(), Diagno
         .ok_or_else(|| Diagnostic::new("opponent", "Gegnerteam fehlt", "empty"))?;
     let mut slots = [[false; limits::SCOREBOARD_ROWS]; 2];
     let mut count = 0;
-    let mut own = false;
-    let mut enemy = false;
+    let mut own = 0u32;
+    let mut enemy = 0u32;
     for row in s.players.iter().filter(|row| !row.is_spectator) {
         count += 1;
         if let Some(slot) = row.slot.filter(|slot| limits::SLOTS.contains(slot)) {
@@ -596,8 +597,8 @@ fn complete_roster(s: &GameSnapshot, player: &PlayerSample) -> Result<(), Diagno
             *seen = true;
         }
         match row.team {
-            Some(side) if side == team => own = true,
-            Some(side) if side == opponent => enemy = true,
+            Some(side) if side == team => own += 1,
+            Some(side) if side == opponent => enemy += 1,
             _ => {
                 return Err(Diagnostic::new(
                     "complete_roster.team",
@@ -611,30 +612,27 @@ fn complete_roster(s: &GameSnapshot, player: &PlayerSample) -> Result<(), Diagno
             }
         }
     }
-    if !(1..=limits::SCOREBOARD_ROWS as u32).contains(&count)
-        || s.expected_player_count != Some(count)
-    {
-        return Err(Diagnostic::new(
-            "complete_roster.count",
-            "Spielerliste unvollständig",
-            format!("count={count} expected={:?}", s.expected_player_count),
-        )
-        .explain(s.expected_player_count.map_or_else(
-            || format!("Erkannt: {count} Spieler; erwartete Anzahl fehlt."),
-            |expected| format!("Erkannt: {count}, erwartet: {expected} Spieler."),
-        )));
-    }
-    if !own || !enemy {
+    if own == 0 || enemy == 0 {
         return Err(Diagnostic::new(
             "complete_roster.side",
             "Teamaufstellung fehlt",
             format!("own={own} enemy={enemy} count={count}"),
         )
-        .explain(if !own {
+        .explain(if own == 0 {
             "Die Aufstellung des eigenen Teams fehlt.".to_owned()
         } else {
             "Die Aufstellung des Gegnerteams fehlt.".to_owned()
         }));
+    }
+    if own != enemy {
+        return Err(Diagnostic::new(
+            "complete_roster.count",
+            "Spielerliste unvollständig",
+            format!("count={count} own={own} enemy={enemy}"),
+        )
+        .explain(format!(
+            "Erkannt: {own} Spieler im eigenen Team, {enemy} im Gegnerteam."
+        )));
     }
     Ok(())
 }
