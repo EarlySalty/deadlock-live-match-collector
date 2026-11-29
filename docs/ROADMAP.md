@@ -1,18 +1,11 @@
 # Development roadmap
 
-## Desktop preview v0.3.0 (published, live runtime blocked)
+## Published versions
 
-The [public desktop preview](https://github.com/EarlySalty/deadlock-live-match-collector/releases/tag/v0.3.0) is available for isolated evaluation. Its release workflow and exact-file security gates passed. Live match collection and production deployment remain blocked.
+- **v0.4.0** (pre-release): first build that reads live match data, from the vendored deadlock-rs reader (`crates/`, revision in `crates/VENDORED.md`), attached read-only to the running game. Mapping to schema 3 in `src/reader_source.rs`: enemy rows keep only scoreboard values, sides are relative to the single playing local player, missing values stay empty, schema drift stops the upload. The desktop status shows game closed, attaching, attach failed, attached without match, in match, uploading and backend errors.
+- **v0.3.0** (pre-release): desktop preview without a game data source.
 
-- Collector-owned game model, source trait and API v3/schema 3 contract.
-- Automated checks: Rust default/all features, contract and packaging regressions, graph/SBOM, RustSec, Gitleaks, workflow lint, Windows x64 PE and two clean builds, ClamAV. See actual run evidence; configuration alone is not a passing result.
-- Owner decision pending for licensing of own code. Public source visibility is not an open-source license; retain third-party notices.
-
-## Version 0.4.0 (in development on main)
-
-- Live data from the vendored deadlock-rs reader (`crates/`, revision in `crates/VENDORED.md`), attached read-only to the running game.
-- Mapping to schema 3 in `src/reader_source.rs`: enemy rows keep only scoreboard values, sides are relative to the single playing local player, missing values stay empty, schema drift stops the upload.
-- Desktop status shows game closed, attaching, attach failed, attached without match, in match, uploading and backend errors.
+Releases are published automatically from `main` after the release gates; see [release verification](release-security.md).
 
 ## Required before real live operation
 
