@@ -1055,9 +1055,9 @@ mod tests {
         s.match_token = Some(0);
         assert!(matches!(observation(&s), Err(Status::Unreadable(_))));
         let mut s = snapshot();
-        for expected in [None, Some(0), Some(12), Some(u32::MAX)] {
+        for expected in [None, Some(0), Some(1), Some(12), Some(u32::MAX)] {
             s.expected_player_count = expected;
-            assert!(matches!(observation(&s), Err(Status::Unreadable(_))));
+            assert!(observation(&s).is_ok());
         }
         for invalid in [None, Some(Team::Unknown), Some(Team::Own)] {
             let mut s = snapshot();
@@ -1753,9 +1753,9 @@ mod tests {
         s.match_token = Some(123456789012345);
         assert_eq!(check(&s), "eligibility");
         s.eligibility = Eligibility::Eligible;
-        s.expected_player_count = None;
+        s.players.push(s.players[1].clone());
         assert_eq!(check(&s), "complete_roster.count");
-        s.expected_player_count = Some(2);
+        s.players.pop();
         s.local_hero_name = Some("private-test-name".to_owned());
         assert_eq!(check(&s), "clock_seconds.missing");
         let mut source = SyntheticSource::new(vec![Ok(Some(s))]);
@@ -1767,6 +1767,34 @@ mod tests {
         assert!(log.contains("expected_count=present:Some(2)"));
         assert!(!log.contains("private-test-name"));
         assert!(!log.contains("123456789012345"));
+    }
+
+    #[test]
+    fn live_match_with_spectator_row_and_unrelated_expected_count_is_accepted() {
+        let mut s = snapshot();
+        s.expected_player_count = Some(1);
+        let base = s.players[1].clone();
+        while s.players.len() < limits::SCOREBOARD_ROWS {
+            s.players.push(base.clone());
+        }
+        for (i, row) in s.players.iter_mut().enumerate() {
+            row.team = Some(if i < 6 { Team::Own } else { Team::Enemy });
+            row.slot = Some((i + 1) as u32);
+            row.hero_id = Some((i + 1) as u32);
+        }
+        s.players.push(PlayerSample {
+            is_spectator: true,
+            ..Default::default()
+        });
+        assert!(observation(&s).is_ok());
+        assert!(prepare(Some(&s), &mut Writer::new()).is_ok());
+        s.players.push(PlayerSample {
+            team: Some(Team::Enemy),
+            slot: Some(1),
+            hero_id: Some(13),
+            ..Default::default()
+        });
+        assert!(matches!(observation(&s), Err(Status::Unreadable(_))));
     }
 
     #[test]

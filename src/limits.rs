@@ -18,6 +18,7 @@ pub const REJUVENATORS: u32 = 1000;
 pub const STRUCTURES_ALIVE: u32 = 128;
 pub const OBJECTIVE_COUNT: usize = 128;
 pub const SCOREBOARD_ROWS: usize = 12;
+pub const PLAYER_ROWS: usize = 64;
 pub const SLOTS: RangeInclusive<u32> = 1..=12;
 pub const TEAM_ROWS: usize = 2;
 pub const STRUCTURE_ROWS: usize = 48;

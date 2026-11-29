@@ -237,8 +237,8 @@ fn missing_or_invalid_core_data_blocks_observation() {
     invalid!(s, s.players[1].team = None;);
     invalid!(s, s.players[1].team = Some(Team::Own););
     invalid!(s, s.players[1].is_spectator = true;);
-    invalid!(s, s.expected_player_count = None;);
-    invalid!(s, s.expected_player_count = Some(12););
+    invalid!(s, s.players.push(s.players[1].clone()););
+    invalid!(s, s.players.resize(crate::limits::PLAYER_ROWS + 1, PlayerSample { is_spectator: true, ..Default::default() }););
     invalid!(s, s.players[0].hero_id = None;);
     invalid!(s, s.players[0].hero_id = Some(0););
     invalid!(s, s.local_hero_name = None;);
