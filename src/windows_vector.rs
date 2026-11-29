@@ -134,9 +134,6 @@ impl VectorFrame {
                 target.SetDpi(96., 96.);
                 target.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                 target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-                // Natural glyph spacing with horizontal grayscale smoothing.
-                // Avoid the heavy contrast boost and GDI-compatible advances
-                // that made 0.2.8 look coarse at small sizes.
                 let params = f
                     .write
                     .CreateCustomRenderingParams(
@@ -524,8 +521,6 @@ impl VectorFrame {
         }
     }
     pub(super) fn logo(&self, r: RECT) {
-        // Original 192px PNG converted to premultiplied BGRA,
-        // prefiltered for common physical logo sizes (not a low-res icon stretch).
         let desired = (r.right - r.left).max(1) as u32;
         let variants: [(u32, &[u8]); 10] = [
             (16, include_bytes!("../packaging/logo-pixels/logo16.bgra")),
@@ -539,10 +534,13 @@ impl VectorFrame {
             (160, include_bytes!("../packaging/logo-pixels/logo160.bgra")),
             (192, include_bytes!("../packaging/logo-pixels/logo192.bgra")),
         ];
-        let (size, data) = variants
+        let Some((size, data)) = variants
             .iter()
             .min_by_key(|(size, _)| size.abs_diff(desired))
-            .unwrap();
+        else {
+            self.failed.set(true);
+            return;
+        };
         unsafe {
             let bitmap = self.target.CreateBitmap(
                 D2D_SIZE_U {
@@ -591,8 +589,6 @@ mod tests {
 
     #[test]
     fn primary_renderer_draws_neutral_readable_text_at_native_pixel_sizes() {
-        // Offscreen 32-bit DIB: no desktop capture, user data or credentials.
-        // Run on real Windows to exercise BindDC, DirectWrite and EndDraw.
         unsafe {
             let dc = CreateCompatibleDC(null_mut());
             assert!(!dc.is_null());
@@ -671,8 +667,6 @@ mod tests {
                 assert!(frame.finish(), "native frame failed at {dpi} DPI");
                 GdiFlush();
                 let data = std::slice::from_raw_parts(bits.cast::<u8>(), 768 * 180 * 4);
-                // Straight center of the top card edge: the stroke covers one
-                // complete physical pixel, not two partially covered rows.
                 let pixel = |y: usize| data[(y * 768 + 384) * 4];
                 assert_eq!(pixel(8), 96, "one-pixel border");
                 assert_eq!(pixel(9), 48, "no second border pixel");

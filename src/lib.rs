@@ -1,17 +1,15 @@
-//! Collector library and fail-closed CLI runtime.
-//! Public DTO and source interfaces do not authorize a live provider.
 #[cfg(any(windows, test))]
 mod desktop_runtime;
 pub mod game_model;
 pub mod game_source;
 #[cfg(test)]
 mod hud_source;
-pub mod independent_source;
 #[cfg(any(test, all(windows, not(feature = "internal-test"))))]
 mod install_policy;
 pub mod limits;
 #[cfg(test)]
 mod model_wire_tests;
+pub mod reader_source;
 mod secret;
 #[cfg(any(windows, test))]
 mod update_check;
@@ -37,7 +35,6 @@ use std::time::{Duration, SystemTime};
 
 use game_model::{Eligibility, GameSnapshot, MatchContext, Provenance};
 use game_source::{GameSource, SourceError};
-use independent_source::BlockedSource;
 use reqwest::blocking::Client;
 use serde::Serialize;
 
@@ -48,7 +45,7 @@ const ENDPOINT: &str = "https://deutsche-deadlock-community.de/twitch/api/v3/liv
 #[cfg(feature = "internal-test")]
 const ENDPOINT: &str = "https://localhost:8443/twitch/api/v3/live-match";
 const PERIOD: Duration = Duration::from_secs(3);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const REQUEST_TIMEOUT: Duration = PERIOD;
 const MAX_RETRY: Duration = Duration::from_secs(60);
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const USER_AGENT: &str = concat!("live-match-collector/", env!("CARGO_PKG_VERSION"));
@@ -136,11 +133,14 @@ fn next_counter(value: u64) -> Result<u64, Status> {
 #[derive(Debug, Clone, PartialEq)]
 enum Status {
     Waiting,
-    Blocked,
+    GameClosed,
+    AttachFailed,
+    Untrusted,
     ReadFailed,
     Outdated,
     Excluded,
     Unreadable,
+    UnknownHero,
     EpochExpired,
     OldMatch,
     CounterExhausted,
@@ -160,7 +160,7 @@ impl Status {
             | Status::EpochExpired
             | Status::OldMatch
             | Status::CounterExhausted => 1,
-            Status::Rejected(_) | Status::Unreachable | Status::Blocked => 3,
+            Status::Rejected(_) | Status::Unreachable | Status::AttachFailed => 3,
             _ => 5,
         }
     }
@@ -176,11 +176,14 @@ impl Status {
     fn message(&self) -> String {
         match self {
             Status::Waiting => "Warte auf ein laufendes Deadlock-Match.".to_owned(),
-            Status::Blocked => "Keine autorisierte Deadlock-Live-Datenquelle verfügbar. Es wird nichts übertragen.".to_owned(),
+            Status::GameClosed => "Deadlock läuft nicht. Der Collector wartet, bis das Spiel startet.".to_owned(),
+            Status::AttachFailed => "Deadlock läuft, aber der Collector kann den Spielprozess nicht zum Lesen öffnen. Es wird nichts übertragen. Läuft Deadlock mit Administratorrechten, starte den Collector ebenso. Nach einem Spielupdate hilft eine neuere Version des Collectors.".to_owned(),
+            Status::Untrusted => "Die Spieldaten stammen nicht direkt aus dem Spielprozess. Es wird nichts übertragen.".to_owned(),
             Status::ReadFailed => "Deadlock läuft, aber die Spieldaten lassen sich gerade nicht lesen. Es wird weiter versucht. Bleibt das so, prüfe, ob es eine neuere Version des Collectors gibt.".to_owned(),
             Status::Outdated => "Deadlock hat sich seit dieser Programmversion verändert. Es wird nichts übertragen. Prüfe, ob es eine neuere Version des Collectors gibt.".to_owned(),
             Status::Excluded => "Für dieses Match lädt Deadlock selbst keine Statistiken hoch. Der Collector sendet deshalb nichts.".to_owned(),
             Status::Unreadable => "Match erkannt, aber die Spieldaten sind nicht vollständig lesbar. Solange wird nichts übertragen.".to_owned(),
+            Status::UnknownHero => "Dein Held ist neuer als diese Collector-Version. Für dieses Match wird nichts übertragen. Prüfe, ob es eine neuere Version des Collectors gibt.".to_owned(),
             Status::InvalidBody => "Die Live-Daten konnten nicht als JSON erstellt werden. Es wird nichts gesendet.".to_owned(),
             Status::BodyTooLarge => format!("Die Live-Daten überschreiten die zulässige Größe von {} Bytes. Es wird nichts gesendet.", limits::BODY_BYTES),
             Status::EpochExpired => "Die Übertragung dieses Matches ist abgelaufen. Der Collector wartet mit demselben Schlüssel auf das nächste Match.".to_owned(),
@@ -197,6 +200,7 @@ struct Announcer {
     shown: Status,
     candidate: Status,
     seen: u8,
+    settled: bool,
 }
 
 impl Announcer {
@@ -205,12 +209,30 @@ impl Announcer {
             shown: Status::Waiting,
             candidate: Status::Waiting,
             seen: 0,
+            settled: false,
         }
+    }
+
+    fn shown(&self) -> &Status {
+        &self.shown
+    }
+
+    #[cfg(any(windows, test))]
+    fn confirm_attach(&mut self) {
+        self.settled = true;
+    }
+
+    /// The shown status once a read succeeded or an observation confirmed or replaced the
+    /// initial one; `None` while nothing since [`Announcer::new`] proved an attach.
+    #[cfg(any(windows, test))]
+    fn settled(&self) -> Option<&Status> {
+        self.settled.then_some(&self.shown)
     }
 
     fn observe(&mut self, status: Status) -> Option<String> {
         if status == self.shown {
             self.seen = 0;
+            self.settled = true;
             return None;
         }
         self.seen = if self.seen > 0 && status.continues(&self.candidate) {
@@ -223,6 +245,7 @@ impl Announcer {
             return None;
         }
         self.seen = 0;
+        self.settled = true;
         self.shown = status;
         Some(self.shown.message())
     }
@@ -235,7 +258,7 @@ fn prepare(snapshot: Option<&GameSnapshot>, writer: &mut Writer) -> Result<Obser
     if s.provenance != Provenance::Authorized
         && !(cfg!(test) && s.provenance == Provenance::Synthetic)
     {
-        return Err(Status::Blocked);
+        return Err(Status::Untrusted);
     }
     if s.context != MatchContext::LivePlaying {
         return Err(Status::Waiting);
@@ -250,13 +273,26 @@ fn prepare(snapshot: Option<&GameSnapshot>, writer: &mut Writer) -> Result<Obser
         Eligibility::Excluded => return Err(Status::Excluded),
         Eligibility::Unknown => return Err(Status::Unreadable),
     }
+    if hero_unknown_to_catalog(s) {
+        return Err(Status::UnknownHero);
+    }
     telemetry::observation(s).ok_or(Status::Unreadable)
+}
+
+/// The local player picked a hero, but the bundled catalog has no name for it: a hero
+/// newer than this collector, which only a collector update can name.
+fn hero_unknown_to_catalog(s: &GameSnapshot) -> bool {
+    s.local_hero_name.is_none()
+        && s.players
+            .iter()
+            .any(|p| p.is_local == Some(true) && p.hero_id.is_some_and(|id| id > 0))
 }
 
 fn source_status(error: SourceError) -> Status {
     match error {
-        SourceError::Unavailable => Status::ReadFailed,
-        SourceError::Unauthorized => Status::Blocked,
+        SourceError::NotRunning => Status::GameClosed,
+        SourceError::AttachFailed => Status::AttachFailed,
+        SourceError::ReadFailed => Status::ReadFailed,
         SourceError::Incompatible => Status::Outdated,
         SourceError::InvalidSample => Status::Unreadable,
     }
@@ -439,10 +475,21 @@ fn client_builder() -> reqwest::blocking::ClientBuilder {
         .user_agent(USER_AGENT)
 }
 
-/// Start the collector CLI; exits before key input when the source is blocked.
 pub fn run_cli() {
     guarded_run(run);
 }
+
+/// The game is only read on Windows, so elsewhere the CLI stops before it asks for a
+/// connection key it could never use.
+fn platform_check() -> Result<(), &'static str> {
+    if cfg!(windows) {
+        Ok(())
+    } else {
+        Err(NOT_WINDOWS)
+    }
+}
+
+const NOT_WINDOWS: &str = "Der Collector liest Deadlock nur unter Windows. Auf diesem System kann er keine Spieldaten lesen und fragt deshalb keinen Verbindungsschlüssel ab.";
 
 fn run() {
     eprintln!("Deadlock Live Match Collector {VERSION}");
@@ -452,9 +499,10 @@ fn run() {
             2,
         );
     }
-    // No source can be opened until the authorization and field-coverage gate is met.
-    // Fail before asking for a key, creating an HTTP client or contacting any server.
-    let mut source = match BlockedSource::open() {
+    if let Err(message) = platform_check() {
+        leave(message, 1);
+    }
+    let mut source = match reader_source::ReaderSource::open() {
         Ok(source) => source,
         Err(error) => leave(&source_status(error).message(), 1),
     };
@@ -493,7 +541,7 @@ fn run() {
     let mut announcer = Announcer::new();
     let mut pacing = RetryPacing::new();
     let mut writer = Writer::new();
-    eprintln!("Warte auf ein laufendes Deadlock-Match. Beenden mit Strg+C.");
+    eprintln!("{} Beenden mit Strg+C.", announcer.shown().message());
     loop {
         let (status, hint) = match read(&mut source, &mut writer) {
             Ok(observation) => match writer.packet(observation) {
@@ -929,8 +977,14 @@ mod tests {
     fn missing_or_invalid_hero_name_cannot_create_upload() {
         let mut writer = Writer::new();
         let mut s = snapshot();
+        s.local_hero_name = None;
+        assert_eq!(prepare(Some(&s), &mut writer), Err(Status::UnknownHero));
+        assert_eq!(writer.sequence, 0);
+        s.players.iter_mut().for_each(|p| p.hero_id = None);
+        assert_eq!(prepare(Some(&s), &mut writer), Err(Status::Unreadable));
+        assert_eq!(writer.sequence, 0);
+        let mut s = snapshot();
         for name in [
-            None,
             Some(String::new()),
             Some("   ".into()),
             Some("x\ny".into()),
@@ -1212,7 +1266,7 @@ mod tests {
             )
         });
         listener.set_nonblocking(true).unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let deadline = std::time::Instant::now() + REQUEST_TIMEOUT;
         let mut stream = loop {
             match listener.accept() {
                 Ok((s, _)) => break s,
@@ -1220,15 +1274,13 @@ mod tests {
                     if e.kind() == io::ErrorKind::WouldBlock
                         && std::time::Instant::now() < deadline =>
                 {
-                    thread::sleep(Duration::from_millis(10))
+                    thread::sleep(REQUEST_TIMEOUT / 300)
                 }
                 Err(e) => panic!("direct connection missing: {e}"),
             }
         };
         stream.set_nonblocking(false).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
+        stream.set_read_timeout(Some(REQUEST_TIMEOUT)).unwrap();
         let _ = read_mock_post(&mut stream);
         write!(
             stream,
@@ -1265,56 +1317,50 @@ mod tests {
     #[test]
     fn retry_backoff_is_bounded_and_resets_only_on_success() {
         let mut pacing = RetryPacing::new();
-        for (status, seconds) in [
-            (Status::Rejected(404), 6),
-            (Status::Rejected(429), 12),
-            (Status::Rejected(503), 24),
-            (Status::Unreachable, 48),
-            (Status::Rejected(500), 60),
-            (Status::Unreachable, 60),
+        for (status, expected) in [
+            (Status::Rejected(404), PERIOD * 2),
+            (Status::Rejected(429), PERIOD * 4),
+            (Status::Rejected(503), PERIOD * 8),
+            (Status::Unreachable, PERIOD * 16),
+            (Status::Rejected(500), MAX_RETRY),
+            (Status::Unreachable, MAX_RETRY),
         ] {
-            assert_eq!(pacing.after(&status, None), Duration::from_secs(seconds));
+            assert_eq!(pacing.after(&status, None), expected);
         }
         assert_eq!(pacing.after(&Status::Waiting, None), PERIOD);
         assert_eq!(pacing.after(&Status::Unreachable, None), MAX_RETRY);
         assert_eq!(pacing.after(&Status::Sending, Some(MAX_RETRY)), PERIOD);
         assert_eq!(
-            pacing.after(&Status::Rejected(429), Some(Duration::from_secs(999))),
+            pacing.after(&Status::Rejected(429), Some(MAX_RETRY * 2)),
             MAX_RETRY
         );
         assert_eq!(
-            pacing.after(&Status::Rejected(429), Some(Duration::from_secs(1))),
-            Duration::from_secs(12)
+            pacing.after(&Status::Rejected(429), Some(PERIOD)),
+            PERIOD * 4
         );
         assert_eq!(pacing.after(&Status::Sending, None), PERIOD);
-        assert_eq!(
-            pacing.after(&Status::Unreachable, None),
-            Duration::from_secs(6)
-        );
+        assert_eq!(pacing.after(&Status::Unreachable, None), PERIOD * 2);
     }
 
     #[test]
     fn retry_after_supports_seconds_dates_and_invalid_values() {
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let now = SystemTime::UNIX_EPOCH + MAX_RETRY * 28_000_000;
         assert_eq!(retry_after("0", now), Some(Duration::ZERO));
-        assert_eq!(retry_after(" 21 ", now), Some(Duration::from_secs(21)));
+        assert_eq!(retry_after(" 21 ", now), Some(PERIOD * 7));
         assert_eq!(
             retry_after("9999999999999999999999999", now),
             Some(MAX_RETRY)
         );
         assert_eq!(
-            retry_after(&httpdate::fmt_http_date(now + Duration::from_secs(15)), now),
-            Some(Duration::from_secs(15))
+            retry_after(&httpdate::fmt_http_date(now + PERIOD * 5), now),
+            Some(PERIOD * 5)
         );
         assert_eq!(
-            retry_after(
-                &httpdate::fmt_http_date(now + Duration::from_secs(600)),
-                now
-            ),
+            retry_after(&httpdate::fmt_http_date(now + MAX_RETRY * 10), now),
             Some(MAX_RETRY)
         );
         assert_eq!(
-            retry_after(&httpdate::fmt_http_date(now - Duration::from_secs(15)), now),
+            retry_after(&httpdate::fmt_http_date(now - PERIOD * 5), now),
             Some(Duration::ZERO)
         );
         for invalid in ["", "-1", "tomorrow", "1.5"] {
@@ -1360,6 +1406,54 @@ mod tests {
     }
 
     #[test]
+    fn reader_sample_uploads_over_loopback_and_passes_the_strict_schema_oracle() {
+        use reader_source::tests::{live, Names, PLAYER_NAME, STEAM_ID};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!(
+            "http://{}/twitch/api/v3/live-match",
+            listener.local_addr().unwrap()
+        );
+        let server = thread::spawn(move || {
+            let mut bodies = Vec::new();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let body = read_mock_post(&mut stream);
+                let code = model_wire_tests::contract::body_status(&body);
+                write!(
+                    stream,
+                    "HTTP/1.1 {code} Oracle\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+                bodies.extend([body]);
+            }
+            bodies
+        });
+        let client = client_builder().build().unwrap();
+        let mut writer = Writer::new();
+        for local in [
+            deadlock_reader::Team::AMBER.0,
+            deadlock_reader::Team::SAPPHIRE.0,
+        ] {
+            let sample = reader_source::map(Some(&live(local)), &Names)
+                .unwrap()
+                .unwrap();
+            let data = next_test_payload(&mut writer, &sample);
+            assert_eq!(
+                upload(&client, &endpoint, "synthetic-test-only", &data),
+                Ok((Status::Sending, None))
+            );
+        }
+        for body in server.join().unwrap() {
+            let text = String::from_utf8(body).unwrap();
+            assert!(!text.contains(&STEAM_ID.to_string()));
+            assert!(!text.contains(PLAYER_NAME));
+            let value: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(value["hero"], "Infernus");
+            assert_eq!(value["game_seconds"], 300);
+        }
+    }
+
+    #[test]
     fn upload_sends_exact_json_bytes_and_version_and_reads_retry_after() {
         use std::net::TcpListener;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1389,17 +1483,17 @@ mod tests {
                     serde_json::from_slice::<Value>(&body).unwrap()["sequence"],
                     index + 1
                 );
-                write!(stream, "HTTP/1.1 {response}\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                write!(stream, "HTTP/1.1 {response}\r\nRetry-After: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", PERIOD.as_secs()).unwrap();
             }
         });
         let client = client_builder().build().unwrap();
         assert_eq!(
             upload(&client, &endpoint, "synthetic-test-only", &payloads[0]),
-            Ok((Status::Rejected(429), Some(Duration::from_secs(1))))
+            Ok((Status::Rejected(429), Some(PERIOD)))
         );
         assert_eq!(
             upload(&client, &endpoint, "synthetic-test-only", &payloads[1]),
-            Ok((Status::Sending, Some(Duration::from_secs(1))))
+            Ok((Status::Sending, Some(PERIOD)))
         );
         assert_eq!(
             upload(&client, &endpoint, "synthetic-test-only", &payloads[2]),
@@ -1480,7 +1574,7 @@ mod tests {
             let first_body: Value = serde_json::from_slice(&read_mock_post(&mut first)).unwrap();
             assert_eq!(first_body["sequence"], 1);
             assert_eq!(first_body["game_seconds"], 42);
-            wait.recv_timeout(Duration::from_secs(3)).unwrap();
+            wait.recv_timeout(REQUEST_TIMEOUT).unwrap();
             drop(first);
             let (mut second, _) = listener.accept().unwrap();
             let second_body: Value = serde_json::from_slice(&read_mock_post(&mut second)).unwrap();
@@ -1495,7 +1589,7 @@ mod tests {
             .unwrap();
         });
         let client = client_builder()
-            .timeout(Duration::from_millis(300))
+            .timeout(REQUEST_TIMEOUT / 10)
             .build()
             .unwrap();
         let mut writer = Writer::new();
@@ -1580,11 +1674,12 @@ mod tests {
         let mut writer = Writer::new();
         let mut source = SyntheticSource::new(vec![
             Ok(Some(snapshot())),
-            Err(SourceError::Unavailable),
+            Err(SourceError::ReadFailed),
             Ok(None),
             Err(SourceError::Incompatible),
             Err(SourceError::InvalidSample),
-            Err(SourceError::Unauthorized),
+            Err(SourceError::AttachFailed),
+            Err(SourceError::NotRunning),
             Ok(Some(snapshot())),
         ]);
         assert!(read(&mut source, &mut writer).is_ok());
@@ -1593,7 +1688,8 @@ mod tests {
             Status::Waiting,
             Status::Outdated,
             Status::Unreadable,
-            Status::Blocked,
+            Status::AttachFailed,
+            Status::GameClosed,
         ] {
             assert_eq!(read(&mut source, &mut writer), Err(expected));
         }
@@ -1684,30 +1780,26 @@ mod tests {
     }
 
     #[test]
-    fn authorization_block_has_no_raw_error_or_fallback() {
-        assert!(matches!(
-            BlockedSource::open(),
-            Err(SourceError::Unauthorized)
-        ));
-        let mut source = BlockedSource;
+    fn attach_failure_is_debounced_and_never_counts_a_match() {
+        let mut source = SyntheticSource::new(vec![Err(SourceError::AttachFailed); 3]);
         let mut writer = Writer::new();
         for _ in 0..3 {
-            assert_eq!(read(&mut source, &mut writer), Err(Status::Blocked));
+            assert_eq!(read(&mut source, &mut writer), Err(Status::AttachFailed));
         }
         assert_eq!(writer.sequence, 0);
         assert_eq!(writer.epoch, 0);
         let mut s = snapshot();
         s.provenance = Provenance::Unknown;
-        assert_eq!(prepare(Some(&s), &mut writer), Err(Status::Blocked));
+        assert_eq!(prepare(Some(&s), &mut writer), Err(Status::Untrusted));
         assert_eq!(writer.epoch, 0);
         let mut announcer = Announcer::new();
-        assert_eq!(announcer.observe(Status::Blocked), None);
-        assert_eq!(announcer.observe(Status::Blocked), None);
+        assert_eq!(announcer.observe(Status::AttachFailed), None);
+        assert_eq!(announcer.observe(Status::AttachFailed), None);
         assert!(announcer
-            .observe(Status::Blocked)
+            .observe(Status::AttachFailed)
             .unwrap()
-            .contains("Keine autorisierte"));
-        assert_eq!(announcer.observe(Status::Blocked), None);
+            .contains("nicht zum Lesen öffnen"));
+        assert_eq!(announcer.observe(Status::AttachFailed), None);
     }
 
     #[test]
@@ -1733,7 +1825,7 @@ mod tests {
             SyntheticSource::new(vec![Ok(Some(snapshot())), Ok(Some(invalid)), Ok(None)]);
         let sample = read(&mut source, &mut writer).unwrap();
         writer.packet(sample).unwrap();
-        assert_eq!(read(&mut source, &mut writer), Err(Status::Unreadable));
+        assert_eq!(read(&mut source, &mut writer), Err(Status::UnknownHero));
         assert_eq!(read(&mut source, &mut writer), Err(Status::Waiting));
         assert_eq!(writer.sequence, 1);
     }
@@ -1745,7 +1837,7 @@ mod tests {
         let mut s = snapshot();
         s.provenance = Provenance::Unknown;
         s.match_token = Some(456);
-        assert_eq!(prepare(Some(&s), &mut writer), Err(Status::Blocked));
+        assert_eq!(prepare(Some(&s), &mut writer), Err(Status::Untrusted));
         assert_eq!(packet(&snapshot(), &mut writer)["match_epoch"], 1);
     }
 

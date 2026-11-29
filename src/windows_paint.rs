@@ -254,7 +254,6 @@ impl Canvas {
                     lines(&[(17.5, 6.5), (6.5, 17.5)]);
                 }
                 "repo" => {
-                    // Repository/branch symbol, not a misleading generic code bracket.
                     circle(4., 3., 5.);
                     circle(4., 16., 5.);
                     circle(15., 3., 5.);
@@ -421,8 +420,6 @@ impl Drop for Canvas {
     }
 }
 
-// Render every opaque owner-drawn control into a device-compatible bitmap,
-// then present it with one blit. GDI text stays on native device pixels.
 pub(super) struct Buffer {
     dc: HDC,
     bitmap: HBITMAP,

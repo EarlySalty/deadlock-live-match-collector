@@ -50,7 +50,7 @@ struct Crop {
     field: Field,
     width: usize,
     height: usize,
-    pixels: Vec<u8>, // grayscale; no file metadata or raw screenshot persisted
+    pixels: Vec<u8>,
 }
 
 impl Crop {
@@ -92,26 +92,26 @@ impl Recognizer for Tesseract {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|_| SourceError::Unavailable)?;
+            .map_err(|_| SourceError::ReadFailed)?;
         let written = child
             .stdin
             .take()
-            .ok_or(SourceError::Unavailable)
+            .ok_or(SourceError::ReadFailed)
             .and_then(|mut input| {
                 input
                     .write_all(&crop.pgm())
-                    .map_err(|_| SourceError::Unavailable)
+                    .map_err(|_| SourceError::ReadFailed)
             });
         if written.is_err() {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(SourceError::Unavailable);
+            return Err(SourceError::ReadFailed);
         }
         let output = child
             .wait_with_output()
-            .map_err(|_| SourceError::Unavailable)?;
+            .map_err(|_| SourceError::ReadFailed)?;
         if !output.status.success() {
-            return Err(SourceError::Unavailable);
+            return Err(SourceError::ReadFailed);
         }
         let tsv = std::str::from_utf8(&output.stdout).map_err(|_| SourceError::InvalidSample)?;
         Ok(parse_tsv(tsv))
@@ -179,7 +179,7 @@ fn explicit(text: &str, yes: &str, no: &str) -> Option<bool> {
 }
 
 fn map_cells(cells: BTreeMap<Field, String>) -> GameSnapshot {
-    let mut result = GameSnapshot::default(); // Unknown provenance, context and eligibility
+    let mut result = GameSnapshot::default();
     let mut rows = BTreeMap::<u8, PlayerSample>::new();
     for (field, text) in cells {
         let text = text.as_str();
@@ -244,7 +244,6 @@ fn map_cells(cells: BTreeMap<Field, String>) -> GameSnapshot {
                     }
                     _ => unreachable!(),
                 }
-                // Unknown until the real UI semantics are independently validated.
             }
         }
     }
@@ -259,8 +258,6 @@ fn map_cells(cells: BTreeMap<Field, String>) -> GameSnapshot {
             row.health = None;
             row.max_health = None;
         }
-        // Row index is NOT a proven game slot. No hero IDs, item IDs, match ID or
-        // full-roster claim can be derived from these crops.
         result.players.push(row);
     }
     for slot in [
@@ -423,7 +420,7 @@ mod tests {
         assert_eq!(snapshot.playing_seconds, Some(62.0));
         assert_eq!(
             crate::prepare(Some(&snapshot), &mut crate::Writer::new()),
-            Err(crate::Status::Blocked)
+            Err(crate::Status::Untrusted)
         );
         assert_eq!(src.poll(), Ok(None));
         let mut src = OfflineHudSource::new(
@@ -481,8 +478,6 @@ mod tests {
         assert_eq!(s.players[0].health, None);
     }
 
-    // Actual raster OCR, not a mock. Requires local ImageMagick and Tesseract
-    // with eng data. Never part of release runtime or ordinary CI dependencies.
     fn rendered_crop(field: Field, text: &str) -> Crop {
         let output = Command::new("convert")
             .args([
@@ -568,7 +563,7 @@ mod tests {
         assert_eq!(s.provenance, Provenance::Unknown);
         assert_eq!(
             crate::prepare(Some(&s), &mut crate::Writer::new()),
-            Err(crate::Status::Blocked)
+            Err(crate::Status::Untrusted)
         );
         assert_eq!(source.poll(), Ok(None));
     }

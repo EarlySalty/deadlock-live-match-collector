@@ -1,0 +1,11 @@
+doc-valid-idents = [
+    "DeadRS",
+    "GameCoordinator",
+    "SteamID",
+    "ReadProcessMemory",
+    "VirtualQueryEx",
+    "KeyValues",
+    "..",
+]
+
+msrv = "1.88"

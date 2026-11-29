@@ -1,0 +1,42 @@
+[package]
+name = "deadlock-reader"
+description = "Read-only external reader for Deadlock's live match state, driven by the Source 2 runtime schema"
+keywords = ["deadlock", "source2", "memory", "reverse-engineering"]
+categories = ["game-development", "os"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+
+[package.metadata.docs.rs]
+all-features = true
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+
+[dependencies]
+deadlock-core.workspace = true
+deadlock-memory.workspace = true
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
+deadlock-memory = { workspace = true, features = ["mock"] }
+
+[features]
+default = []
+serde = ["dep:serde", "deadlock-core/serde", "deadlock-memory/serde"]
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+missing_panics_doc = "warn"
+doc_markdown = "warn"
+needless_pass_by_value = "warn"
+semicolon_if_nothing_returned = "warn"
+uninlined_format_args = "warn"
+items_after_statements = "warn"
+redundant_closure_for_method_calls = "warn"

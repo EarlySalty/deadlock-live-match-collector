@@ -1,7 +1,6 @@
-//! Native per-user desktop application. No service, injection or elevation.
 use crate::{
-    desktop_runtime::{ConnectionProbe, Runtime, IDLE},
-    independent_source::open_source,
+    desktop_runtime::{ConnectionProbe, Phase, Runtime, IDLE},
+    reader_source::open_source,
     secret,
     window_layout::{
         centered, ink_baseline, scale, AUTO_BOUNDS, BRAND_BOUNDS, CAPTION_H, CARDS, CLIENT_H,
@@ -53,6 +52,8 @@ const AUTO: usize = 102;
 const EXIT: usize = 103;
 const SHOW: usize = 104;
 const FORGET: usize = 105;
+/// Refresh interval of the window and tray status, in milliseconds for `SetTimer`.
+const UI_REFRESH_MS: u32 = 1000;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -127,7 +128,6 @@ fn load_key() -> Result<Option<Zeroizing<String>>, ()> {
         let result = if c.CredentialBlobSize == 68 && !c.CredentialBlob.is_null() {
             let bytes = std::slice::from_raw_parts(c.CredentialBlob, 68);
             let result = secret::validate(bytes).map(Some).map_err(|_| ());
-            // Credential Manager allocated this writable buffer.
             std::slice::from_raw_parts_mut(c.CredentialBlob, 68).fill(0);
             result
         } else {
@@ -232,39 +232,13 @@ fn worker(
     let mut runtime = Runtime::new(key);
     loop {
         let pid = detect();
-        let game = runtime.tick(pid, Instant::now(), open_source).to_owned();
-        let state = if pid.is_err() {
-            "running"
-        } else {
-            runtime.connection_state()
-        };
-        let connection = probe.tick(token.as_deref().map(String::as_str), state);
-        let backend = match connection {
-            "Backend: kein Schlüssel gespeichert." => "Nicht eingerichtet",
-            "Backend: verbunden · Schlüssel bestätigt." => "Verbunden · Schlüssel bestätigt",
-            "Backend: Schlüssel abgelehnt. Bitte im Dashboard erneuern." => "Ungültiger Schlüssel",
-            "Backend: API nicht mehr unterstützt. Bitte App aktualisieren." => {
-                "API nicht unterstützt"
-            }
-            "Backend: Verbindung wird geprüft …" => "Verbindung wird hergestellt …",
-            "Backend: nicht verbunden. Erneuter Versuch folgt." => "Server nicht erreichbar",
-            _ => "Verbindung fehlgeschlagen",
-        };
-        let game = match pid {
-            Err(()) => "Spielstatus nicht verfügbar",
-            Ok(None) => "Wartet auf Deadlock",
-            Ok(Some(_))
-                if backend == "Verbunden · Schlüssel bestätigt"
-                    && game.starts_with("Der Server hat Live-Daten bestätigt.") =>
-            {
-                "Live-Daten werden übertragen"
-            }
-            Ok(Some(_)) if state == "waiting_for_source" && token.is_some() => {
-                "Wartet auf Spielquelle"
-            }
-            Ok(Some(_)) => "Deadlock läuft",
-        };
-        let next = format!("{backend}\r\n{game}");
+        let said = runtime.tick(pid, Instant::now(), open_source).to_owned();
+        let phase = runtime.phase();
+        let backend = probe.tick(
+            token.as_deref().map(String::as_str),
+            phase.connection_state(),
+        );
+        let next = status_lines(backend.label(), phase, &said);
         if let Ok(mut shared) = status.lock() {
             if shared.0 == generation {
                 shared.1 = next;
@@ -280,7 +254,6 @@ fn worker(
             Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        // Drain queued commands before another poll.
         while let Ok(command) = rx.try_recv() {
             match command {
                 Command::Key(next_generation, key) => {
@@ -365,12 +338,10 @@ fn control(
         hwnd
     }
 }
-// COLORREF uses BGR byte order. Distinct neutral layers, with gold reserved
-// for primary actions and brand/icon accents.
-const BG: u32 = 0x171616; // #161617
-const CARD: u32 = 0x282626; // #262628
-const STATUS_CARD: u32 = 0x2d2a2a; // #2a2a2d
-const GOLD: u32 = 0x5ea1c7; // #c7a15e
+const BG: u32 = 0x171616;
+const CARD: u32 = 0x282626;
+const STATUS_CARD: u32 = 0x2d2a2a;
+const GOLD: u32 = 0x5ea1c7;
 const FG: u32 = 0xf5f5f5;
 const MUTED: u32 = 0xd5d3d2;
 const FIELD: u32 = 0x211f1f;
@@ -455,8 +426,6 @@ unsafe fn apply_control_layout(child: HWND, bounds: (i32, i32, i32, i32), id: us
     SendMessageW(child, WM_SETFONT, hfont as usize, 1);
     let mut r = scaled_rect(bounds, dpi);
     if id == EDIT {
-        // Single-line EDIT ignores EM_SETRECT. Center its native text line inside
-        // the painted field instead; preserve password masking and edit semantics.
         let dc = GetDC(child);
         if !dc.is_null() {
             let old = SelectObject(dc, hfont);
@@ -735,7 +704,6 @@ impl Surface<'_> {
             if let Some(width) = v.text_width(label, scale(size, dpi), weight) {
                 return width;
             }
-            // Do not issue GDI calls into an active Direct2D surface.
             return scale(size, dpi) * (label.len() as i32);
         }
         if let Some(width) = Canvas::new(self.dc).and_then(|canvas| {
@@ -779,7 +747,6 @@ impl Surface<'_> {
         }
     }
 }
-// Debugger-only, no files, network, user data or key contents.
 fn report_renderer(flag: u8, message: &str) {
     RENDER_REPORTED.with(|reported| {
         if reported.get() & flag == 0 {
@@ -803,8 +770,6 @@ fn render_surface(dc: HDC, r: RECT, mut draw: impl FnMut(&Surface<'_>)) {
             return;
         }
     }
-    // Device lost or unsupported target: redraw the entire frame with the
-    // proven 0.2.5 grayscale fallback, never leave a partially drawn control.
     report_renderer(
         2,
         "Direct2D unavailable: complete frame uses GDI+/GDI fallback",
@@ -952,7 +917,6 @@ unsafe fn draw_button(item: &DRAWITEMSTRUCT) {
                     sc(8),
                     measured_width,
                 );
-                // Keep the version/update group aligned with the card and logo edge.
                 let shift = if id == updates::CHECK {
                     r.left + sc(8) - icon_left
                 } else {
@@ -1008,15 +972,24 @@ fn open_link(hwnd: HWND, url: &str) {
         }
     }
 }
+/// Joins backend label, phase label and, for a stopped upload, the reason and remedy
+/// that [`Runtime::tick`] returned, one per line.
+fn status_lines(backend: &str, phase: Phase, said: &str) -> String {
+    if phase == Phase::Stopped {
+        format!("{backend}\r\n{}\r\n{said}", phase.label())
+    } else {
+        format!("{backend}\r\n{}", phase.label())
+    }
+}
 fn show_status(ui: &Ui, status: &str) {
-    let (backend, game) = status
-        .split_once("\r\n")
-        .unwrap_or((status, "Spielstatus wird geprüft …"));
-    text(
-        ui.status,
-        backend.strip_prefix("Backend: ").unwrap_or(backend),
-    );
+    let mut lines = status.split("\r\n");
+    let backend = lines.next().unwrap_or(status);
+    let game = lines.next().unwrap_or("Spielstatus wird geprüft …");
+    text(ui.status, backend);
     text(ui.game, game);
+    if let Some(reason) = lines.next() {
+        text(ui.notice, reason);
+    }
 }
 
 fn refresh_auto(ui: &Ui) {
@@ -1179,8 +1152,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             let dc = buffer.as_ref().map_or(target, Buffer::dc);
             render_surface(dc, r, |surface| {
                 surface.fill(r, BG);
-                // Native-style caption and full-width status bar. Draw separators
-                // at integer device-pixel edges, not scaled one-DIP strokes.
                 let cap = scale(CAPTION_H, dpi);
                 let foot = scale(FOOT_BOUNDS.1, dpi);
                 surface.fill(
@@ -1238,7 +1209,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                         surface.outlined(card, color, CARD_BORDER, scale(20, dpi), 1);
                     }
                 }
-                // Visible single physical pixel frame, independent of DWM support.
                 for edge in [
                     RECT {
                         left: 0,
@@ -1451,7 +1421,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                         );
                         UI.with(|cell| {
                             if let Some(ui) = cell.borrow().as_ref() {
-                                for line in ui.last.lines().take(2) {
+                                for line in ui.last.lines() {
                                     AppendMenuW(
                                         menu,
                                         MF_STRING | MF_GRAYED,
@@ -1645,9 +1615,9 @@ unsafe fn desktop(startup: bool) -> Result<(), &'static str> {
         hwnd,
         34,
         (&FRAME as *const u32).cast(),
-        4, // DWMWA_BORDER_COLOR
+        4,
     );
-    let corners: i32 = 3; // DWMWCP_ROUNDSMALL
+    let corners: i32 = 3;
     windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
         hwnd,
         33,
@@ -1669,7 +1639,6 @@ unsafe fn desktop(startup: bool) -> Result<(), &'static str> {
         }
         child
     };
-    // Caption text is painted by the parent (so this area remains draggable).
     let minimize = button("Minimieren", MINIMIZE, MINIMIZE_BOUNDS);
     let close = button("Schließen (Infobereich)", CLOSE_WINDOW, CLOSE_BOUNDS);
     let brand = label("DEUTSCHE DEADLOCK COMMUNITY", BRAND, BRAND_BOUNDS);
@@ -1691,7 +1660,7 @@ unsafe fn desktop(startup: bool) -> Result<(), &'static str> {
     let save = button("Verbinden", SAVE, (40, 382, 270, 38));
     let dashboard = button("Dashboard öffnen", DASH, (322, 382, 270, 38));
     let forget = button("Schlüssel entfernen", FORGET, (40, 430, 186, 32));
-    let notice = label("", SUBTLE, (238, 430, 354, 32));
+    let notice = label("", SUBTLE, (238, 430, 354, 66));
     let auto_label = label("Mit Windows starten", AUTO_LABEL, (80, 503, 420, 25));
     let auto_hint = label(
         "Beim Anmelden im Hintergrund starten",
@@ -1817,7 +1786,7 @@ unsafe fn desktop(startup: bool) -> Result<(), &'static str> {
             }
         }
     });
-    SetTimer(hwnd, 1, 1000, None);
+    SetTimer(hwnd, 1, UI_REFRESH_MS, None);
     updates::start();
     if !startup {
         show(hwnd);

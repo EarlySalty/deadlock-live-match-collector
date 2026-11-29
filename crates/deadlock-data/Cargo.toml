@@ -1,0 +1,40 @@
+[package]
+name = "deadlock-data"
+description = "Reference data for Deadlock: hero names and ids, from the installed game, a vendored snapshot, or deadlock-api.com"
+keywords = ["deadlock", "gamedev", "assets"]
+categories = ["game-development"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+
+[package.metadata.docs.rs]
+all-features = true
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+
+[dependencies]
+deadlock-core = { workspace = true }
+serde = { workspace = true }
+serde_json.workspace = true
+
+[features]
+default = ["bundled"]
+
+bundled = []
+serde = ["deadlock-core/serde"]
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+missing_panics_doc = "warn"
+doc_markdown = "warn"
+needless_pass_by_value = "warn"
+semicolon_if_nothing_returned = "warn"
+uninlined_format_args = "warn"
+items_after_statements = "warn"
+redundant_closure_for_method_calls = "warn"

@@ -21,10 +21,14 @@ jobs:
       matrix:
         features: [default, all]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Install Windows cross tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
       - name: Format
         run: cargo fmt --all -- --check
       - name: Clippy
@@ -32,17 +36,29 @@ jobs:
         run: |
           args=()
           if [[ "${{ matrix.features }}" == all ]]; then args+=(--all-features); fi
-          cargo clippy --locked --all-targets "${args[@]}" -- -D warnings
+          cargo clippy --locked --workspace --all-targets "${args[@]}" -- -D warnings
       - name: Unit, contract, wire and negative CLI tests
         if: success() || failure()
         run: |
           args=()
           if [[ "${{ matrix.features }}" == all ]]; then args+=(--all-features); fi
-          cargo test --locked --all-targets "${args[@]}"
+          cargo test --locked --workspace --all-targets "${args[@]}"
+      - name: Doctests
+        if: success() || failure()
+        run: |
+          args=()
+          if [[ "${{ matrix.features }}" == all ]]; then args+=(--all-features); fi
+          cargo test --locked --workspace --doc "${args[@]}"
+      - name: Windows target clippy
+        if: success() || failure()
+        run: |
+          args=()
+          if [[ "${{ matrix.features }}" == all ]]; then args+=(--all-features); fi
+          cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-gnu "${args[@]}" -- -D warnings
   packaging:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -54,7 +70,7 @@ jobs:
   dependency:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -68,7 +84,7 @@ jobs:
           python3 -B packaging/dependency_evidence.py dist --verify
       - name: Retain text-only evidence
         if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: dependency-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 90
@@ -80,7 +96,7 @@ jobs:
   audit:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -93,7 +109,7 @@ jobs:
           exit "$status"
       - name: Retain text-only evidence
         if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: audit-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 90
@@ -103,7 +119,7 @@ jobs:
   secrets:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -122,7 +138,7 @@ jobs:
           exit "$status"
       - name: Retain secret scan status only
         if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: gitleaks-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 90
@@ -131,7 +147,7 @@ jobs:
   workflow-lint:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -146,7 +162,7 @@ jobs:
   windows:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -177,7 +193,7 @@ jobs:
           python3 packaging/release_assets.py notices "$ARCHIVE"
       - name: Retain text-only evidence
         if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: windows-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 90
@@ -194,7 +210,7 @@ jobs:
   native-render:
     runs-on: windows-2025
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - name: Locate Windows SDK resource compiler
@@ -206,6 +222,10 @@ jobs:
           $rc.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Exercise native Direct2D and DirectWrite pixel rendering
         run: cargo test --locked --lib --target x86_64-pc-windows-msvc windows_vector::tests
+      - name: Pin the read-only process access mask
+        run: cargo test --locked -p deadlock-memory --lib --target x86_64-pc-windows-msvc process::access_tests
+      - name: Exercise the Windows priority guard
+        run: cargo test --locked -p deadlock-memory --lib --target x86_64-pc-windows-msvc priority::tests
   build:
     if: always()
     needs: [rust, packaging, dependency, audit, secrets, workflow-lint, windows, native-render]

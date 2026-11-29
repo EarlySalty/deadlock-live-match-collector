@@ -30,6 +30,17 @@ const FILE_NAME: &str = "live-match-collector.exe";
 const PRODUCT: &str = "DeadlockLiveMatchCollector";
 const REPARSE: u32 = FILE_ATTRIBUTE_REPARSE_POINT;
 type Result<T> = std::result::Result<T, &'static str>;
+/// How long an install or update waits for a running collector to hand over.
+const HANDOVER_BUDGET: Duration = Duration::from_secs(30);
+/// Time kept back from one exit wait so the handover loop can still observe the released
+/// instance guard before [`HANDOVER_BUDGET`] runs out.
+const HANDOVER_SETTLE: Duration = Duration::from_secs(5);
+/// Pause between two checks of the instance guard during a handover.
+const HANDOVER_POLL: Duration = Duration::from_millis(100);
+
+fn wait_millis(wait: Duration) -> u32 {
+    u32::try_from(wait.as_millis()).unwrap_or(u32::MAX)
+}
 
 struct Handle(HANDLE);
 impl Drop for Handle {
@@ -53,7 +64,7 @@ impl InstallGate {
                 return Err("Update-Sperre konnte nicht erstellt werden.");
             }
             let handle = Handle(handle);
-            match WaitForSingleObject(handle.0, 30_000) {
+            match WaitForSingleObject(handle.0, wait_millis(HANDOVER_BUDGET)) {
                 WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Self(handle)),
                 _ => Err("Ein anderer Collector-Start oder ein Update läuft bereits."),
             }
@@ -111,7 +122,6 @@ fn version(path: &Path) -> Option<(u32, u32)> {
         if !(1..=65_536).contains(&size) {
             return None;
         }
-        // aligned storage for the Win32 version structure
         let mut data = vec![0u32; (size as usize).div_ceil(4)];
         if GetFileVersionInfoW(path.as_ptr(), 0, size, data.as_mut_ptr().cast()) == 0 {
             return None;
@@ -188,6 +198,9 @@ unsafe fn same_user(process: HANDLE) -> bool {
     ) != 0
 }
 
+/// The process behind a collector window. Requires the matching window class, the same
+/// user and either a version resource or the collector filename that legacy portable
+/// releases used before they carried version resources.
 unsafe fn collector_process(hwnd: HWND) -> Result<(Handle, PathBuf)> {
     let mut pid = 0;
     GetWindowThreadProcessId(hwnd, &mut pid);
@@ -214,8 +227,6 @@ unsafe fn collector_process(hwnd: HWND) -> Result<(Handle, PathBuf)> {
         .and_then(OsStr::to_str)
         .unwrap_or("")
         .to_ascii_lowercase();
-    // Legacy portable releases (before version resources) used this filename.
-    // A matching class, same user and collector filename are all required.
     if version(&path).is_none()
         && !(name.starts_with("live-match-collector") && name.ends_with(".exe"))
     {
@@ -229,6 +240,8 @@ unsafe fn collector_process(hwnd: HWND) -> Result<(Handle, PathBuf)> {
     Ok((process, path))
 }
 
+/// Stops a running collector through its tray exit command, whose handler joins the
+/// worker and releases the instance guard. Never `TerminateProcess`.
 fn stop_old(id: &str, exit_id: usize) -> Result<Option<PathBuf>> {
     let mut previous = None;
     let start = Instant::now();
@@ -247,15 +260,14 @@ fn stop_old(id: &str, exit_id: usize) -> Result<Option<PathBuf>> {
             let hwnd = FindWindowW(class.as_ptr(), null());
             if !hwnd.is_null() {
                 let (process, path) = collector_process(hwnd)?;
-                // The existing Tray exit handler joins the worker and releases
-                // the instance guard. Never use TerminateProcess.
                 if PostMessageW(hwnd, WM_COMMAND, exit_id, 0) == 0 {
                     return Err("Der laufende Collector konnte nicht beendet werden.");
                 }
-                let remaining = Duration::from_secs(30)
-                    .saturating_sub(start.elapsed())
-                    .as_millis()
-                    .min(25_000) as u32;
+                let remaining = wait_millis(
+                    HANDOVER_BUDGET
+                        .saturating_sub(start.elapsed())
+                        .min(HANDOVER_BUDGET.saturating_sub(HANDOVER_SETTLE)),
+                );
                 if WaitForSingleObject(process.0, remaining) != WAIT_OBJECT_0 {
                     return Err(
                         "Der alte Collector reagiert nicht. Er wurde nicht gewaltsam beendet.",
@@ -264,15 +276,15 @@ fn stop_old(id: &str, exit_id: usize) -> Result<Option<PathBuf>> {
                 previous = Some(path);
             }
         }
-        if start.elapsed() >= Duration::from_secs(30) {
+        if start.elapsed() >= HANDOVER_BUDGET {
             return Err("Der alte Collector ist noch beschäftigt.");
         }
-        thread::sleep(Duration::from_millis(100));
+        thread::sleep(HANDOVER_POLL);
     }
 }
 
+/// `CopyFileW` keeps alternate data streams, including `Zone.Identifier`.
 fn copy_new(source: &Path, dest: &Path) -> Result<()> {
-    // CopyFileW retains alternate data streams, including Zone.Identifier.
     if unsafe {
         CopyFileW(
             wide(source.as_os_str()).as_ptr(),
@@ -311,8 +323,11 @@ impl Drop for TempFile {
     }
 }
 
-// Return true if the caller should run the ordinary desktop instance. A
-// downloaded executable installs/starts the stable copy and then exits.
+/// Returns true if the caller should run the ordinary desktop instance. A downloaded
+/// executable installs and starts the stable copy and then exits. A legacy HKCU
+/// autostart launch never initiates a silent installation. A failed rollback keeps its
+/// recovery file, and the first migration keeps the old portable file to restore it on
+/// launch failure.
 pub(super) fn prepare(
     id: &str,
     exit_id: usize,
@@ -337,7 +352,6 @@ pub(super) fn prepare(
             return Ok(true);
         }
     }
-    // A legacy HKCU autostart launch must never initiate a silent installation.
     if autostart {
         if existing && version(&target).is_some() {
             Command::new(&target)
@@ -403,11 +417,9 @@ pub(super) fn prepare(
             if move_file(&backup.0, &target, true).is_ok() {
                 let _ = Command::new(previous.as_deref().unwrap_or(&target)).spawn();
             } else {
-                // Retain recovery file if rollback itself fails.
                 std::mem::forget(backup);
             }
         } else {
-            // First migration: retain the old portable file and restore it on launch failure.
             let _ = fs::remove_file(&target);
             if let Some(previous) = previous.as_ref() {
                 let _ = Command::new(previous).spawn();

@@ -12,6 +12,8 @@ EVIDENCE = (
     "audit-status.txt", "reproducibility.txt", "pe-evidence.txt",
 )
 NOTICES = Path(__file__).resolve().parent / "third-party-notices.zip"
+VERSIONED_TEXTS = tuple(Path(__file__).resolve().parent / name
+                        for name in ("release-notes.md", "Anleitung-Direkt.md", "Anleitung.txt"))
 
 
 def checked_file(path):
@@ -48,6 +50,25 @@ def verify_notices(archive, notices=NOTICES):
         raise ValueError("Tagged third-party notices differ from the Windows package")
 
 
+def write_notices(archive, notices=NOTICES):
+    with zipfile.ZipFile(checked_file(Path(archive))) as package:
+        entries = sorted((entry.filename.removeprefix("./"), package.read(entry))
+                         for entry in package.infolist()
+                         if not entry.is_dir() and entry.filename.removeprefix("./").startswith("Lizenzen/"))
+    names = [name for name, _ in entries]
+    if not entries or len(set(names)) != len(names) or any(".." in PurePosixPath(n).parts for n in names):
+        raise ValueError("Invalid or missing third-party notices in the Windows package")
+    temporary = Path(notices).with_suffix(".tmp")
+    with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as out:
+        for name, data in entries:
+            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o100644 << 16
+            out.writestr(info, data)
+    temporary.replace(notices)
+    verify_notices(archive, notices)
+
+
 def verify_assets(archive, dist=Path("dist"), notices=NOTICES):
     archive = checked_file(Path(archive))
     exe = checked_file(dist / "live-match-collector.exe")
@@ -60,12 +81,22 @@ def verify_assets(archive, dist=Path("dist"), notices=NOTICES):
     return [exe]
 
 
-def download_notes(archive, repo, tag, run, artifact, dist=Path("dist"), notices=NOTICES):
+def verify_versioned_texts(tag, texts=VERSIONED_TEXTS):
+    version = tag.removeprefix("v")
+    for path in texts:
+        first = checked_file(Path(path)).read_text(encoding="utf-8").splitlines()[0]
+        if not re.search(rf"(?<![0-9.]){re.escape(version)}(?![0-9.])", first):
+            raise ValueError(f"{Path(path).name} does not name version {version}")
+
+
+def download_notes(archive, repo, tag, run, artifact, dist=Path("dist"), notices=NOTICES,
+                   texts=VERSIONED_TEXTS):
     if (repo != "EarlySalty/deadlock-live-match-collector"
             or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag)
             or not re.fullmatch(r"[1-9][0-9]*", run)
             or not re.fullmatch(r"[1-9][0-9]*", artifact)):
         raise ValueError("Invalid release or evidence coordinates")
+    verify_versioned_texts(tag, texts)
     exe, = verify_assets(archive, dist, notices)
     base = f"https://github.com/{repo}"
     source = f"{base}/blob/{tag}"
@@ -88,12 +119,14 @@ def download_notes(archive, repo, tag, run, artifact, dist=Path("dist"), notices
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv) != 3 or sys.argv[1] not in ("verify", "notes", "notices"):
-            raise ValueError("Expected verify, notes or notices and package path")
+        if len(sys.argv) != 3 or sys.argv[1] not in ("verify", "notes", "notices", "write-notices"):
+            raise ValueError("Expected verify, notes, notices or write-notices and package path")
         if sys.argv[1] == "verify":
             verify_assets(sys.argv[2])
         elif sys.argv[1] == "notices":
             verify_notices(sys.argv[2])
+        elif sys.argv[1] == "write-notices":
+            write_notices(sys.argv[2])
         else:
             print(download_notes(sys.argv[2], *(os.environ[k] for k in (
                 "GITHUB_REPOSITORY", "RELEASE_TAG", "GITHUB_RUN_ID", "RELEASE_EVIDENCE_ARTIFACT_ID"

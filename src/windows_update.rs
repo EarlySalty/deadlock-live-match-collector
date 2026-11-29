@@ -90,7 +90,6 @@ pub(super) fn request(manual: bool) {
         s.next = Instant::now() + update_check::INTERVAL;
         let (tx, rx) = mpsc::channel();
         s.receiver = Some(rx);
-        // A separate bounded HTTP client: no collector credentials or game data.
         let _ = thread::Builder::new()
             .name("release-check".into())
             .spawn(move || {

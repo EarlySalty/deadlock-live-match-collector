@@ -1,7 +1,28 @@
 [package]
 name = "live-match-collector"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
+
+[workspace]
+resolver = "2"
+members = [".", "crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/deadlock-plus/deadlock-rs"
+authors = ["deadlock-plus contributors"]
+
+[workspace.dependencies]
+deadlock-core = { version = "0.1.0", path = "crates/deadlock-core" }
+deadlock-data = { version = "0.1.0", path = "crates/deadlock-data", default-features = false }
+deadlock-memory = { version = "0.1.0", path = "crates/deadlock-memory" }
+deadlock-reader = { version = "0.1.0", path = "crates/deadlock-reader" }
+memchr = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [features]
 internal-test = []
@@ -13,6 +34,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 httpdate = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
+deadlock-data = { workspace = true, features = ["bundled"] }
+deadlock-reader.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -20,7 +43,6 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Controls", "Win32_Graphics_Gdi", "Win32_Graphics_GdiPlus", "Win32_Graphics_Dwm", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Diagnostics_Debug", "Win32_System_Registry", "Win32_Security", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_Com"] }
 
-# Native DirectWrite/Direct2D bindings for pixel-accurate text and vector UI.
 windows = { version = "0.48", features = ["Foundation_Numerics", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dxgi_Common"] }
 
 [profile.release]

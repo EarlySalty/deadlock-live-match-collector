@@ -1,10 +1,13 @@
-# Deadlock Live Match Collector — Preview
+# Deadlock Live Match Collector 0.4.0 Preview
 
-This Windows x64 pre-release is intended for evaluating the desktop client. It is not a functional live-match integration.
+This Windows x64 pre-release is the first build that reads live match data again and uploads it to the Twitch integration. Attaching to the current Deadlock build has not yet been verified in a real match.
 
-## Bug fix
+## What's new
 
-Windows sign-in autostart now stays in the notification area even when no connection key is saved. Manual launches still open the main window. No changes to live-data access or backend integration.
+- Live match data is read from the running Deadlock process with the vendored open-source deadlock-rs reader, compiled into the EXE. The process is opened with query and read rights only: no writing, no injection, no remote thread and no hook.
+- Only the fields of upload schema 3 are sent: the local player's own values and scoreboard values every player can see. Player names, Steam IDs and hidden enemy values such as health and items are never uploaded. Missing values stay empty instead of being estimated.
+- Matches the game excludes from statistics, or whose exclusion flag cannot be read, are not uploaded.
+- The status window now separates game closed, connecting to the game, game not readable, connected without a match, match running, live data uploading and server errors.
 
 ## What's included
 
@@ -18,15 +21,16 @@ Windows sign-in autostart now stays in the notification area even when no connec
 
 1. Download `live-match-collector.exe`.
 2. Compare its SHA-256 with the value in the security and verification section before opening it.
-3. Follow the linked setup instructions. This preview is for isolated evaluation only; do not use a real connection key.
+3. Read the memory-reading notice in the linked setup guide, then follow its steps.
 4. Close the window to keep the application in the tray, or choose Exit to stop it. Autostart is optional.
 
 To opt into public pre-release notifications, set `DEADLOCK_COLLECTOR_PUBLIC_TEST_CHANNEL=1` in the process environment before starting the collector. The default channel excludes pre-releases.
 
 ## Known limitations
 
-- No authorized complete live-game data source is available. The client does not collect or upload live match values; Twitch bot integration is not available for production use.
-- Native Windows end-to-end acceptance and production backend validation are pending.
+- Reading another process's memory may conflict with the game's terms of service or anti-cheat software. Check this yourself before use; you use the collector at your own risk.
+- Attaching to the current game build and real-match acceptance against the production backend are pending.
+- The bundled hero list is a snapshot; while you play a hero added after it, nothing is uploaded for that match and the collector asks for a newer version.
 - The executable is unsigned. Do not disable security software or ignore specific antivirus warnings.
 
 Third-party notices are linked from the tagged source. The internal Windows ZIP remains a build and verification input; it is not a public release asset. Full build and scan evidence is linked above (90-day Actions artifact retention).

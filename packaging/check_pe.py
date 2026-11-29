@@ -1,8 +1,10 @@
-"""Read-only static PE checks; never change or execute the binary."""
 import hashlib
 import struct
 import sys
 from pathlib import Path
+
+FORBIDDEN = (b"WriteProcessMemory", b"VirtualProtectEx", b"VirtualAllocEx",
+             b"CreateRemoteThread", b"NtWriteVirtualMemory", b"SetWindowsHookEx")
 
 
 def check(data):
@@ -26,6 +28,9 @@ def check(data):
         characteristics, = struct.unpack_from("<I", data, offset+36)
         if characteristics & 0xA0000000 == 0xA0000000:
             raise ValueError("writable and executable section")
+    for name in FORBIDDEN:
+        if name in data:
+            raise ValueError("forbidden process write API " + name.decode())
     return {"machine": "x64", "format": "PE32+", "coff_timestamp": timestamp,
             "dll_characteristics": hex(flags), "sections": sections}
 
