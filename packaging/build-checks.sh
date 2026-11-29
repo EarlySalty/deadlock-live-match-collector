@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+for tool in x86_64-w64-mingw32-gcc x86_64-w64-mingw32-windres; do
+  if ! command -v "$tool" >/dev/null; then
+    echo "missing $tool: install gcc-mingw-w64-x86-64 and binutils-mingw-w64-x86-64" >&2
+    exit 1
+  fi
+done
 mkdir -p dist
 python3 -B -m unittest discover -s packaging -p 'test_*.py'
 python3 -B packaging/dependency_evidence.py dist
