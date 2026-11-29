@@ -160,6 +160,14 @@ impl Shutdown {
 /// to do every tick of a fast poll loop.
 pub const DEFAULT_RETRY_INTERVAL: Duration = Duration::from_secs(3);
 
+/// How many times the retry interval doubles after consecutive give-ups.
+///
+/// Each give-up without a successful read in between doubles the wait before the next
+/// attach, up to `2^MAX_BACKOFF_DOUBLINGS` times the retry interval. A reader that attaches
+/// but can never read would otherwise copy and scan the whole client module every few
+/// seconds for as long as the game runs.
+pub const MAX_BACKOFF_DOUBLINGS: u32 = 5;
+
 /// What [`ReaderSupervisor::acquire`] found.
 #[derive(Clone, Debug)]
 pub enum Attached {
@@ -189,6 +197,7 @@ pub struct ReaderSupervisor {
     last_attempt: Option<Instant>,
     budget: FailureBudget,
     last_error: Option<String>,
+    give_ups: u32,
 }
 
 impl ReaderSupervisor {
@@ -200,6 +209,7 @@ impl ReaderSupervisor {
             last_attempt: None,
             budget: FailureBudget::new(DETACH_AFTER_FAILURES),
             last_error: None,
+            give_ups: 0,
         }
     }
 
@@ -231,7 +241,7 @@ impl ReaderSupervisor {
             return Attached::Held(Arc::clone(r));
         }
         if let Some(last) = self.last_attempt
-            && last.elapsed() < self.retry_every
+            && last.elapsed() < self.attach_gate()
         {
             return Attached::Waiting;
         }
@@ -247,6 +257,7 @@ impl ReaderSupervisor {
             }
             Err(Error::Memory(deadlock_memory::Error::ProcessNotFound(_))) => {
                 self.last_error = None;
+                self.give_ups = 0;
                 Attached::Absent
             }
             Err(e) => {
@@ -260,28 +271,41 @@ impl ReaderSupervisor {
         }
     }
 
-    /// Record a successful read, clearing the failure run.
+    /// Record a successful read, clearing the failure run and the attach backoff.
     pub fn succeeded(&mut self) {
         self.budget.succeeded();
+        self.give_ups = 0;
+    }
+
+    /// The wait between two attach attempts: the retry interval, doubled per give-up
+    /// since the last successful read, at most [`MAX_BACKOFF_DOUBLINGS`] times.
+    pub fn attach_gate(&self) -> Duration {
+        let factor = 1u32 << self.give_ups.min(MAX_BACKOFF_DOUBLINGS);
+        self.retry_every.saturating_mul(factor)
     }
 
     /// Record a failed read.
     ///
     /// Returns whether that was enough to give up, in which case the reader has been
-    /// dropped and the next [`ReaderSupervisor::acquire`] will try to attach again.
+    /// dropped and the next [`ReaderSupervisor::acquire`] attaches again once the
+    /// backed-off [`ReaderSupervisor::attach_gate`] has passed.
     pub fn failed(&mut self) -> bool {
         if !self.budget.failed() {
             return false;
         }
+        self.give_ups = self.give_ups.saturating_add(1);
         self.detach();
         true
     }
 
-    /// Drop the reader and reset, so the next `acquire` reattaches immediately.
+    /// Drop the reader and reset the failure run.
+    ///
+    /// The attach gate restarts now, so the next `acquire` waits
+    /// [`ReaderSupervisor::attach_gate`] instead of reattaching at once.
     pub fn detach(&mut self) {
         self.reader = None;
         self.budget.succeeded();
-        self.last_attempt = None;
+        self.last_attempt = Some(Instant::now());
         self.last_error = None;
     }
 
@@ -360,17 +384,35 @@ mod tests {
         );
     }
 
-    /// Detaching clears the gate as well as the reader: having just lost the game is the
-    /// one moment worth trying again straight away.
+    /// Detaching restarts the gate instead of clearing it, so a reader that keeps
+    /// failing is not reattached on every give-up.
     #[test]
-    fn detaching_allows_an_immediate_reattach_attempt() {
+    fn detaching_keeps_the_retry_gate_closed() {
         let mut sup = ReaderSupervisor::new(Duration::from_secs(3600));
-        let _ = sup.acquire();
         sup.detach();
         assert!(
-            !matches!(sup.acquire(), Attached::Waiting),
-            "the gate should not still be closed after a detach"
+            matches!(sup.acquire(), Attached::Waiting),
+            "a detach must not bypass the retry interval"
         );
+    }
+
+    /// Every give-up without a successful read in between doubles the attach gate, up to
+    /// the cap, and a successful read resets it.
+    #[test]
+    fn repeated_give_ups_back_off_until_a_read_succeeds() {
+        let interval = Duration::from_secs(3);
+        let mut sup = ReaderSupervisor::new(interval).tolerating(1);
+        assert_eq!(sup.attach_gate(), interval);
+        assert!(sup.failed());
+        assert_eq!(sup.attach_gate(), interval * 2);
+        assert!(sup.failed());
+        assert_eq!(sup.attach_gate(), interval * 4);
+        for _ in 0..MAX_BACKOFF_DOUBLINGS * 2 {
+            sup.failed();
+        }
+        assert_eq!(sup.attach_gate(), interval * (1 << MAX_BACKOFF_DOUBLINGS));
+        sup.succeeded();
+        assert_eq!(sup.attach_gate(), interval);
     }
 
     /// A sleeping loop has to notice a stop at once. It used to, by waking every 50 ms to

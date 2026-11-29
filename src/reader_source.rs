@@ -35,6 +35,15 @@ impl ReaderSource {
             detached: SourceError::NotRunning,
         })
     }
+
+    /// Counts a reader whose schema walk failed or whose snapshot drifted as a failed read,
+    /// so the supervisor drops it and the next attach walks the schema again.
+    fn reject_reader(&mut self) -> SourceError {
+        if self.supervisor.failed() {
+            self.detached = SourceError::Incompatible;
+        }
+        SourceError::Incompatible
+    }
 }
 
 impl GameSource for ReaderSource {
@@ -51,11 +60,17 @@ impl GameSource for ReaderSource {
             }
             Attached::Waiting => return Err(self.detached),
         };
+        if reader.schema_error().is_some() {
+            return Err(self.reject_reader());
+        }
         match reader.live_snapshot() {
-            Ok(sample) => {
-                self.supervisor.succeeded();
-                map(sample.as_ref(), &self.heroes)
-            }
+            Ok(sample) => match map(sample.as_ref(), &self.heroes) {
+                Err(SourceError::Incompatible) => Err(self.reject_reader()),
+                mapped => {
+                    self.supervisor.succeeded();
+                    mapped
+                }
+            },
             Err(_) => {
                 if self.supervisor.failed() {
                     self.detached = SourceError::NotRunning;
@@ -447,6 +462,22 @@ pub(crate) mod tests {
         }];
         assert_eq!(map(Some(&s), &Names), Err(SourceError::Incompatible));
         assert_eq!(map(None, &Names), Ok(None));
+    }
+
+    #[test]
+    fn unreadable_pause_stays_unknown_and_its_drift_blocks_the_sample() {
+        let mut s = live(3);
+        s.paused = s.pause.paused();
+        assert_eq!(mapped(&s).paused, None);
+        s.drift = vec![deadlock_reader::Drift::MissingField {
+            class: "C_CitadelGameRules".into(),
+            field: "m_bGamePaused".into(),
+        }];
+        assert_eq!(map(Some(&s), &Names), Err(SourceError::Incompatible));
+        let mut s = live(3);
+        s.pause.pause_start_tick = Some(7);
+        s.paused = s.pause.paused();
+        assert_eq!(mapped(&s).paused, Some(true));
     }
 
     #[test]

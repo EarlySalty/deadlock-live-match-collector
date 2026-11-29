@@ -396,8 +396,9 @@ impl Reader {
 
     /// Whether any drift means values are likely *wrong* rather than merely absent.
     ///
-    /// This is the one worth alerting on. A refused fallback costs data and is safe; a
-    /// stale offset or a renumbered enum hands back a number that looks right.
+    /// This is the one worth alerting on. A missing field costs data and is safe; a stale
+    /// offset, a refused fallback or a renumbered enum is counted as corrupting, see
+    /// [`Drift::is_corrupting`].
     pub fn is_reading_corrupt_data(&self) -> bool {
         self.read_drift().entries.iter().any(Drift::is_corrupting)
     }

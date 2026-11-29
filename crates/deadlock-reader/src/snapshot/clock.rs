@@ -35,9 +35,23 @@ impl PauseState {
     /// misses real pauses; `m_nPauseStartTick` becoming non-zero is the most direct
     /// evidence.
     pub fn is_paused(&self) -> bool {
-        self.game_paused.unwrap_or(false)
-            || self.server_paused.unwrap_or(false)
-            || self.pause_start_tick.unwrap_or(0) != 0
+        self.paused().unwrap_or(false)
+    }
+
+    /// Whether the match is currently paused, or `None` when none of the three signals
+    /// could be read.
+    ///
+    /// Unlike [`PauseState::is_paused`] this never turns "unreadable" into "running".
+    pub fn paused(&self) -> Option<bool> {
+        let signals = [
+            self.game_paused,
+            self.server_paused,
+            self.pause_start_tick.map(|tick| tick != 0),
+        ];
+        signals
+            .into_iter()
+            .flatten()
+            .reduce(|any, next| any || next)
     }
 
     /// Whether any pause has happened this match.

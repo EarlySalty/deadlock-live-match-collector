@@ -269,6 +269,12 @@ pub static WIN64_FIELDS: &[FieldSpec] = &[
     },
     FieldSpec {
         class: "C_CitadelGameRules",
+        field: "m_bGamePaused",
+        fallback: None,
+        inferred: false,
+    },
+    FieldSpec {
+        class: "C_CitadelGameRules",
         field: "m_bServerPaused",
         fallback: None,
         inferred: false,
@@ -300,6 +306,12 @@ pub static WIN64_FIELDS: &[FieldSpec] = &[
     FieldSpec {
         class: "C_CitadelGameRules",
         field: "m_iSapphireRejuvCount",
+        fallback: None,
+        inferred: false,
+    },
+    FieldSpec {
+        class: "C_CitadelGameRules",
+        field: "m_nPauseStartTick",
         fallback: None,
         inferred: false,
     },

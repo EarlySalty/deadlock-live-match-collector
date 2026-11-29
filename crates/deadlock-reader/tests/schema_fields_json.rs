@@ -2,7 +2,7 @@
 //!
 //! `schema-fields.json` ships so a tool outside this workspace can read the class/field
 //! table without parsing Rust. It is only worth shipping while it agrees with
-//! [`WIN64_FIELDS`], which a copy of a 74-row table does not do on its own.
+//! [`WIN64_FIELDS`], which a copy of a 76-row table does not do on its own.
 
 use std::collections::BTreeMap;
 

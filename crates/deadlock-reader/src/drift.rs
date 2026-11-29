@@ -80,6 +80,17 @@ pub enum Drift {
         /// Schema field.
         field: String,
     },
+    /// A field this crate needs has no schema offset and no baked fallback, and no other
+    /// field could stand in for it.
+    ///
+    /// The value reads as `None`. Recorded so that the absence is visible instead of being
+    /// folded into a default such as "not paused".
+    MissingField {
+        /// Schema class.
+        class: String,
+        /// Schema field.
+        field: String,
+    },
     /// The runtime schema's enumerator name disagrees with this crate's mapping.
     ///
     /// The schema is authoritative. A disagreement means the enum was renumbered and the
@@ -109,6 +120,9 @@ impl fmt::Display for Drift {
                 f,
                 "{class}::{field} is missing from the schema and its baked offset was refused"
             ),
+            Drift::MissingField { class, field } => {
+                write!(f, "{class}::{field} is missing from the schema")
+            }
             Drift::EnumMismatch {
                 class,
                 field,
@@ -126,8 +140,9 @@ impl fmt::Display for Drift {
 impl Drift {
     /// Whether this drift means a value is likely wrong rather than merely absent.
     ///
-    /// A refused fallback costs you data and is safe. A stale offset or a renumbered enum
-    /// hands you a number that looks fine and is not.
+    /// A missing field costs you data and is safe. A stale offset or a renumbered enum
+    /// hands you a number that looks fine and is not, and a refused fallback takes a whole
+    /// subtree with it; see [`Drift::RefusedFallback`].
     pub fn is_corrupting(&self) -> bool {
         matches!(
             self,

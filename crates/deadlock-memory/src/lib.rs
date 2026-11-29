@@ -11,13 +11,18 @@
 //! # Quick start
 //!
 //! ```no_run
+//! # #[cfg(windows)]
+//! # fn main() -> Result<(), deadlock_memory::Error> {
 //! use deadlock_memory::{attach_process, MemoryReader};
 //!
 //! let process = attach_process("notepad.exe")?;
 //! for module in process.modules()? {
 //!     println!("{} @ {:#x} ({} bytes)", module.name, module.base, module.size);
 //! }
-//! # Ok::<(), deadlock_memory::Error>(())
+//! # Ok(())
+//! # }
+//! # #[cfg(not(windows))]
+//! # fn main() {}
 //! ```
 //!
 //! Tests that need no live process can use `mock::MockMemory`, behind the `mock` feature.

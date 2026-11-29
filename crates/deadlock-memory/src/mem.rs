@@ -13,8 +13,8 @@
 //! `process::Process` is not an intra-doc link because it exists only on Windows.
 //! `MockMemory` is unconditional and can be linked.
 //!
-//! Use [`crate::attach_process`] rather than naming a backend, and the calling code stays
-//! platform-independent.
+//! Use `attach_process` (Windows only) rather than naming a backend, and the calling code
+//! stays independent of the backend.
 
 use std::path::PathBuf;
 

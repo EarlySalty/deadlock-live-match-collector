@@ -81,6 +81,21 @@ const RULES_FIELDS: &[&str] = &[
     "m_nSapphireGold",
     "m_vKothCashInCurrentLocation",
 ];
+/// The fields [`PauseState::paused`] combines.
+const PAUSE_SIGNALS: &[&str] = &["m_bGamePaused", "m_bServerPaused", "m_nPauseStartTick"];
+
+/// Records a [`Drift::MissingField`] for every field of `class` the schema cannot place.
+fn note_missing_fields(reader: &Reader, class: &str, fields: &[&str]) {
+    for field in fields {
+        if reader.offset_of(class, field).is_none() {
+            reader.note(Drift::MissingField {
+                class: class.to_owned(),
+                field: (*field).to_owned(),
+            });
+        }
+    }
+}
+
 const RULES_PROXY: &str = "C_CitadelGameRulesProxy";
 
 /// Whose eyes the client is looking through.
@@ -297,7 +312,8 @@ pub struct LiveSnapshot {
     ///
     /// `0` in the Hideout and `u32::MAX` in some unset states; nothing here interprets it.
     pub expected_player_count: Option<u32>,
-    /// Whether the match is paused, combining every available signal.
+    /// Whether the match is paused, combining every available signal; `None` when none
+    /// of them could be read, which also records a [`Drift::MissingField`] per schema miss.
     pub paused: Option<bool>,
     /// The individual pause fields, for callers that want to see which one fired.
     pub pause: PauseState,
@@ -510,6 +526,10 @@ impl LiveSnapshot {
             pausing_player_id: rules.u32(RULES, "m_pausingPlayerId"),
         };
 
+        if pause.paused().is_none() {
+            note_missing_fields(reader, RULES, PAUSE_SIGNALS);
+        }
+
         let street_brawl = read_street_brawl(reader, &rules);
 
         let teams = team::read_teams(reader, entities);
@@ -530,7 +550,7 @@ impl LiveSnapshot {
             match_not_scored: rules.bool(RULES, "m_bMatchNotScored"),
             dont_upload_stats: rules.bool(RULES, "m_bDontUploadStats"),
             expected_player_count: rules.u32(RULES, "m_unExpectedPlayerCount"),
-            paused: Some(pause.is_paused()),
+            paused: pause.paused(),
             pause,
             team_names: teams.names.clone(),
             game_start_time: rules.f32(RULES, "m_flGameStartTime"),

@@ -41,11 +41,13 @@
 //! What lags is the **entity list itself**: an objective that spawns between full walks is
 //! not seen until the next one. Anything derived from entity presence inherits that -
 //! Midboss and Urn presence, the structure list, hideout detection. [`SnapshotCache::new`]
-//! refreshes once a second, so that is the staleness bound; pass a different interval to
+//! refreshes every [`DEFAULT_REFRESH`], so that is the staleness bound; pass a different interval to
 //! [`SnapshotCache::every`] if it matters. Destruction is *not* affected: a structure that
 //! dies fails the handle check and triggers a walk immediately.
 //!
 //! ```no_run
+//! # #[cfg(windows)]
+//! # fn main() -> Result<(), deadlock_reader::Error> {
 //! use std::time::Duration;
 //! use deadlock_reader::{cache::SnapshotCache, Reader};
 //!
@@ -57,7 +59,9 @@
 //!     }
 //!     std::thread::sleep(Duration::from_millis(50));
 //! }
-//! # Ok::<(), deadlock_reader::Error>(())
+//! # }
+//! # #[cfg(not(windows))]
+//! # fn main() {}
 //! ```
 
 use std::time::{Duration, Instant};

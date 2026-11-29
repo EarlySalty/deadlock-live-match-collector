@@ -19,12 +19,17 @@
 //! a new release of this crate:
 //!
 //! ```no_run
+//! # #[cfg(windows)]
+//! # fn main() -> Result<(), deadlock_reader::Error> {
 //! use deadlock_reader::Reader;
 //!
 //! let mut reader = Reader::attach()?;
 //! // Valve changed the bridge buff cadence in a patch.
 //! reader.tunables_mut().bridge_buff_period = 240.0;
-//! # Ok::<(), deadlock_reader::Error>(())
+//! # Ok(())
+//! # }
+//! # #[cfg(not(windows))]
+//! # fn main() {}
 //! ```
 
 use crate::reader::PairLayout;

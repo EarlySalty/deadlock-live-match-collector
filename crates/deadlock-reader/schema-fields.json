@@ -232,6 +232,12 @@
     },
     {
       "class": "C_CitadelGameRules",
+      "field": "m_bGamePaused",
+      "fallback": null,
+      "inferred": false
+    },
+    {
+      "class": "C_CitadelGameRules",
       "field": "m_bServerPaused",
       "fallback": null,
       "inferred": false
@@ -263,6 +269,12 @@
     {
       "class": "C_CitadelGameRules",
       "field": "m_iSapphireRejuvCount",
+      "fallback": null,
+      "inferred": false
+    },
+    {
+      "class": "C_CitadelGameRules",
+      "field": "m_nPauseStartTick",
       "fallback": null,
       "inferred": false
     },

@@ -20,6 +20,8 @@
 //! # Quick start
 //!
 //! ```no_run
+//! # #[cfg(windows)]
+//! # fn main() -> Result<(), deadlock_reader::Error> {
 //! use deadlock_reader::Reader;
 //!
 //! let reader = Reader::attach()?;
@@ -31,7 +33,10 @@
 //! if let Some(live) = reader.live_snapshot()? {
 //!     println!("match {:?}, {} players", live.match_id, live.players.len());
 //! }
-//! # Ok::<(), deadlock_reader::Error>(())
+//! # Ok(())
+//! # }
+//! # #[cfg(not(windows))]
+//! # fn main() {}
 //! ```
 //!
 //! # Confidence
