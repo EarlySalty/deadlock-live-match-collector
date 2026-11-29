@@ -30,7 +30,7 @@ To opt into public pre-release notifications, set `DEADLOCK_COLLECTOR_PUBLIC_TES
 
 - Reading another process's memory may conflict with the game's terms of service or anti-cheat software. Check this yourself before use; you use the collector at your own risk.
 - Attaching to the current game build and real-match acceptance against the production backend are pending.
-- The bundled hero list is a snapshot; a hero added after it is uploaded without a hero name.
+- The bundled hero list is a snapshot; while you play a hero added after it, nothing is uploaded for that match and the collector asks for a newer version.
 - The executable is unsigned. Do not disable security software or ignore specific antivirus warnings.
 
 Third-party notices are linked from the tagged source. The internal Windows ZIP remains a build and verification input; it is not a public release asset. Full build and scan evidence is linked above (90-day Actions artifact retention).

@@ -1,6 +1,6 @@
 # Security and transparency
 
-From version 0.4.0 the collector reads live match data from the memory of the running Deadlock process with the vendored deadlock-rs reader (`crates/`, see `crates/VENDORED.md`). The process is opened with query and read rights only; there is no write path, no injection, no remote thread and no hook, and `packaging/check_pe.py` rejects an EXE that contains process write or injection API names. Reading another process's memory may conflict with the game's terms of service or anti-cheat software; review the code and the applicable game rules before use. Attaching to the current game build is not yet verified in a real match. A read-only design and automated scans do not guarantee safety or permission.
+From version 0.4.0 the collector reads live match data from the memory of the running Deadlock process with the vendored deadlock-rs reader (`crates/`, see `crates/VENDORED.md`). The process is opened with query and read rights only; there is no write path, no injection, no remote thread and no hook, and `packaging/check_pe.py` rejects an EXE that contains process write or injection API names. Reading another process's memory may conflict with the game's terms of service or anti-cheat software; review the code and the applicable game rules before use. The game is only read on Windows; the non-Windows CLI stops before key input. Attaching to the current game build is not yet verified in a real match. A read-only design and automated scans do not guarantee safety or permission.
 
 ## Data boundary
 

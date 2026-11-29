@@ -140,6 +140,7 @@ enum Status {
     Outdated,
     Excluded,
     Unreadable,
+    UnknownHero,
     EpochExpired,
     OldMatch,
     CounterExhausted,
@@ -182,6 +183,7 @@ impl Status {
             Status::Outdated => "Deadlock hat sich seit dieser Programmversion verändert. Es wird nichts übertragen. Prüfe, ob es eine neuere Version des Collectors gibt.".to_owned(),
             Status::Excluded => "Für dieses Match lädt Deadlock selbst keine Statistiken hoch. Der Collector sendet deshalb nichts.".to_owned(),
             Status::Unreadable => "Match erkannt, aber die Spieldaten sind nicht vollständig lesbar. Solange wird nichts übertragen.".to_owned(),
+            Status::UnknownHero => "Dein Held ist neuer als diese Collector-Version. Für dieses Match wird nichts übertragen. Prüfe, ob es eine neuere Version des Collectors gibt.".to_owned(),
             Status::InvalidBody => "Die Live-Daten konnten nicht als JSON erstellt werden. Es wird nichts gesendet.".to_owned(),
             Status::BodyTooLarge => format!("Die Live-Daten überschreiten die zulässige Größe von {} Bytes. Es wird nichts gesendet.", limits::BODY_BYTES),
             Status::EpochExpired => "Die Übertragung dieses Matches ist abgelaufen. Der Collector wartet mit demselben Schlüssel auf das nächste Match.".to_owned(),
@@ -271,7 +273,19 @@ fn prepare(snapshot: Option<&GameSnapshot>, writer: &mut Writer) -> Result<Obser
         Eligibility::Excluded => return Err(Status::Excluded),
         Eligibility::Unknown => return Err(Status::Unreadable),
     }
+    if hero_unknown_to_catalog(s) {
+        return Err(Status::UnknownHero);
+    }
     telemetry::observation(s).ok_or(Status::Unreadable)
+}
+
+/// The local player picked a hero, but the bundled catalog has no name for it: a hero
+/// newer than this collector, which only a collector update can name.
+fn hero_unknown_to_catalog(s: &GameSnapshot) -> bool {
+    s.local_hero_name.is_none()
+        && s.players
+            .iter()
+            .any(|p| p.is_local == Some(true) && p.hero_id.is_some_and(|id| id > 0))
 }
 
 fn source_status(error: SourceError) -> Status {
@@ -465,6 +479,18 @@ pub fn run_cli() {
     guarded_run(run);
 }
 
+/// The game is only read on Windows, so elsewhere the CLI stops before it asks for a
+/// connection key it could never use.
+fn platform_check() -> Result<(), &'static str> {
+    if cfg!(windows) {
+        Ok(())
+    } else {
+        Err(NOT_WINDOWS)
+    }
+}
+
+const NOT_WINDOWS: &str = "Der Collector liest Deadlock nur unter Windows. Auf diesem System kann er keine Spieldaten lesen und fragt deshalb keinen Verbindungsschlüssel ab.";
+
 fn run() {
     eprintln!("Deadlock Live Match Collector {VERSION}");
     if std::env::args_os().len() != 1 {
@@ -472,6 +498,9 @@ fn run() {
             "Dieses Programm akzeptiert keine Befehlszeilenargumente.",
             2,
         );
+    }
+    if let Err(message) = platform_check() {
+        leave(message, 1);
     }
     let mut source = match reader_source::ReaderSource::open() {
         Ok(source) => source,
@@ -948,8 +977,14 @@ mod tests {
     fn missing_or_invalid_hero_name_cannot_create_upload() {
         let mut writer = Writer::new();
         let mut s = snapshot();
+        s.local_hero_name = None;
+        assert_eq!(prepare(Some(&s), &mut writer), Err(Status::UnknownHero));
+        assert_eq!(writer.sequence, 0);
+        s.players.iter_mut().for_each(|p| p.hero_id = None);
+        assert_eq!(prepare(Some(&s), &mut writer), Err(Status::Unreadable));
+        assert_eq!(writer.sequence, 0);
+        let mut s = snapshot();
         for name in [
-            None,
             Some(String::new()),
             Some("   ".into()),
             Some("x\ny".into()),
@@ -1231,7 +1266,7 @@ mod tests {
             )
         });
         listener.set_nonblocking(true).unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let deadline = std::time::Instant::now() + REQUEST_TIMEOUT;
         let mut stream = loop {
             match listener.accept() {
                 Ok((s, _)) => break s,
@@ -1239,15 +1274,13 @@ mod tests {
                     if e.kind() == io::ErrorKind::WouldBlock
                         && std::time::Instant::now() < deadline =>
                 {
-                    thread::sleep(Duration::from_millis(10))
+                    thread::sleep(REQUEST_TIMEOUT / 300)
                 }
                 Err(e) => panic!("direct connection missing: {e}"),
             }
         };
         stream.set_nonblocking(false).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
+        stream.set_read_timeout(Some(REQUEST_TIMEOUT)).unwrap();
         let _ = read_mock_post(&mut stream);
         write!(
             stream,
@@ -1284,56 +1317,50 @@ mod tests {
     #[test]
     fn retry_backoff_is_bounded_and_resets_only_on_success() {
         let mut pacing = RetryPacing::new();
-        for (status, seconds) in [
-            (Status::Rejected(404), 6),
-            (Status::Rejected(429), 12),
-            (Status::Rejected(503), 24),
-            (Status::Unreachable, 48),
-            (Status::Rejected(500), 60),
-            (Status::Unreachable, 60),
+        for (status, expected) in [
+            (Status::Rejected(404), PERIOD * 2),
+            (Status::Rejected(429), PERIOD * 4),
+            (Status::Rejected(503), PERIOD * 8),
+            (Status::Unreachable, PERIOD * 16),
+            (Status::Rejected(500), MAX_RETRY),
+            (Status::Unreachable, MAX_RETRY),
         ] {
-            assert_eq!(pacing.after(&status, None), Duration::from_secs(seconds));
+            assert_eq!(pacing.after(&status, None), expected);
         }
         assert_eq!(pacing.after(&Status::Waiting, None), PERIOD);
         assert_eq!(pacing.after(&Status::Unreachable, None), MAX_RETRY);
         assert_eq!(pacing.after(&Status::Sending, Some(MAX_RETRY)), PERIOD);
         assert_eq!(
-            pacing.after(&Status::Rejected(429), Some(Duration::from_secs(999))),
+            pacing.after(&Status::Rejected(429), Some(MAX_RETRY * 2)),
             MAX_RETRY
         );
         assert_eq!(
-            pacing.after(&Status::Rejected(429), Some(Duration::from_secs(1))),
-            Duration::from_secs(12)
+            pacing.after(&Status::Rejected(429), Some(PERIOD)),
+            PERIOD * 4
         );
         assert_eq!(pacing.after(&Status::Sending, None), PERIOD);
-        assert_eq!(
-            pacing.after(&Status::Unreachable, None),
-            Duration::from_secs(6)
-        );
+        assert_eq!(pacing.after(&Status::Unreachable, None), PERIOD * 2);
     }
 
     #[test]
     fn retry_after_supports_seconds_dates_and_invalid_values() {
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let now = SystemTime::UNIX_EPOCH + MAX_RETRY * 28_000_000;
         assert_eq!(retry_after("0", now), Some(Duration::ZERO));
-        assert_eq!(retry_after(" 21 ", now), Some(Duration::from_secs(21)));
+        assert_eq!(retry_after(" 21 ", now), Some(PERIOD * 7));
         assert_eq!(
             retry_after("9999999999999999999999999", now),
             Some(MAX_RETRY)
         );
         assert_eq!(
-            retry_after(&httpdate::fmt_http_date(now + Duration::from_secs(15)), now),
-            Some(Duration::from_secs(15))
+            retry_after(&httpdate::fmt_http_date(now + PERIOD * 5), now),
+            Some(PERIOD * 5)
         );
         assert_eq!(
-            retry_after(
-                &httpdate::fmt_http_date(now + Duration::from_secs(600)),
-                now
-            ),
+            retry_after(&httpdate::fmt_http_date(now + MAX_RETRY * 10), now),
             Some(MAX_RETRY)
         );
         assert_eq!(
-            retry_after(&httpdate::fmt_http_date(now - Duration::from_secs(15)), now),
+            retry_after(&httpdate::fmt_http_date(now - PERIOD * 5), now),
             Some(Duration::ZERO)
         );
         for invalid in ["", "-1", "tomorrow", "1.5"] {
@@ -1456,17 +1483,17 @@ mod tests {
                     serde_json::from_slice::<Value>(&body).unwrap()["sequence"],
                     index + 1
                 );
-                write!(stream, "HTTP/1.1 {response}\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                write!(stream, "HTTP/1.1 {response}\r\nRetry-After: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", PERIOD.as_secs()).unwrap();
             }
         });
         let client = client_builder().build().unwrap();
         assert_eq!(
             upload(&client, &endpoint, "synthetic-test-only", &payloads[0]),
-            Ok((Status::Rejected(429), Some(Duration::from_secs(1))))
+            Ok((Status::Rejected(429), Some(PERIOD)))
         );
         assert_eq!(
             upload(&client, &endpoint, "synthetic-test-only", &payloads[1]),
-            Ok((Status::Sending, Some(Duration::from_secs(1))))
+            Ok((Status::Sending, Some(PERIOD)))
         );
         assert_eq!(
             upload(&client, &endpoint, "synthetic-test-only", &payloads[2]),
@@ -1547,7 +1574,7 @@ mod tests {
             let first_body: Value = serde_json::from_slice(&read_mock_post(&mut first)).unwrap();
             assert_eq!(first_body["sequence"], 1);
             assert_eq!(first_body["game_seconds"], 42);
-            wait.recv_timeout(Duration::from_secs(3)).unwrap();
+            wait.recv_timeout(REQUEST_TIMEOUT).unwrap();
             drop(first);
             let (mut second, _) = listener.accept().unwrap();
             let second_body: Value = serde_json::from_slice(&read_mock_post(&mut second)).unwrap();
@@ -1562,7 +1589,7 @@ mod tests {
             .unwrap();
         });
         let client = client_builder()
-            .timeout(Duration::from_millis(300))
+            .timeout(REQUEST_TIMEOUT / 10)
             .build()
             .unwrap();
         let mut writer = Writer::new();
@@ -1798,7 +1825,7 @@ mod tests {
             SyntheticSource::new(vec![Ok(Some(snapshot())), Ok(Some(invalid)), Ok(None)]);
         let sample = read(&mut source, &mut writer).unwrap();
         writer.packet(sample).unwrap();
-        assert_eq!(read(&mut source, &mut writer), Err(Status::Unreadable));
+        assert_eq!(read(&mut source, &mut writer), Err(Status::UnknownHero));
         assert_eq!(read(&mut source, &mut writer), Err(Status::Waiting));
         assert_eq!(writer.sequence, 1);
     }

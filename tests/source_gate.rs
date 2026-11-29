@@ -3,7 +3,7 @@ use std::process::{Command, Stdio};
 
 #[cfg(not(windows))]
 #[test]
-fn binary_opens_the_reader_then_refuses_a_missing_key_without_starting() {
+fn binary_stops_before_key_input_outside_windows() {
     let output = Command::new(env!("CARGO_BIN_EXE_live-match-collector"))
         .stdin(Stdio::null())
         .output()
@@ -11,14 +11,9 @@ fn binary_opens_the_reader_then_refuses_a_missing_key_without_starting() {
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8(output.stderr).unwrap();
-    let refusal = if cfg!(feature = "internal-test") {
-        "test-ca.pem neben der EXE erforderlich"
-    } else {
-        "Verbindungsschlüssel konnte nicht gelesen werden"
-    };
-    assert!(stderr.contains(refusal));
-    assert!(!stderr.contains("nicht direkt aus dem Spielprozess"));
-    assert!(!stderr.contains("verändert"));
+    assert!(stderr.contains("liest Deadlock nur unter Windows"));
+    assert!(!stderr.contains("konnte nicht gelesen werden"));
+    assert!(!stderr.contains("test-ca.pem"));
     assert!(!stderr.contains("Beenden mit Strg+C"));
 }
 

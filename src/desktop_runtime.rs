@@ -24,6 +24,7 @@ pub(crate) enum Phase {
     Attached,
     Excluded,
     Incomplete,
+    UnknownHero,
     InMatch,
     Uploading,
     BackendError,
@@ -40,6 +41,7 @@ impl Phase {
             Status::ReadFailed => Phase::ReadFailed,
             Status::Outdated => Phase::Outdated,
             Status::Excluded => Phase::Excluded,
+            Status::UnknownHero => Phase::UnknownHero,
             Status::Untrusted | Status::Unreadable | Status::InvalidBody | Status::BodyTooLarge => {
                 Phase::Incomplete
             }
@@ -63,6 +65,7 @@ impl Phase {
             Phase::Attached => "Mit Deadlock verbunden · kein Match",
             Phase::Excluded => "Match ohne Statistik-Upload · nichts gesendet",
             Phase::Incomplete => "Match erkannt · Daten unvollständig",
+            Phase::UnknownHero => "Neuer Held · Collector-Update nötig",
             Phase::InMatch => "Match läuft · Übertragung startet …",
             Phase::Uploading => "Live-Daten werden übertragen",
             Phase::BackendError => "Match läuft · Server-Fehler",
@@ -84,6 +87,7 @@ impl Phase {
             Phase::Attached
             | Phase::Excluded
             | Phase::Incomplete
+            | Phase::UnknownHero
             | Phase::InMatch
             | Phase::Uploading
             | Phase::BackendError
@@ -581,12 +585,12 @@ mod tests {
             .tick(Ok(Some(1)), now + IDLE, || panic!())
             .contains("verändert"));
         assert!(r
-            .tick(Ok(Some(1)), now + Duration::from_secs(5), broken)
+            .tick(Ok(Some(1)), now + SOURCE_RETRY, broken)
             .contains("verändert"));
         assert!(r.client.is_none());
         r.set_token(None);
         assert!(r
-            .tick(Ok(Some(1)), now + Duration::from_secs(6), || panic!())
+            .tick(Ok(Some(1)), now + SOURCE_RETRY + IDLE, || panic!())
             .contains("Verbindungsschlüssel"));
         assert_eq!(r.phase, Phase::NoKey);
     }
@@ -709,15 +713,17 @@ mod tests {
             listener.local_addr().unwrap()
         );
         let id = uuid::Uuid::new_v4();
+        let server_retry = PERIOD * 2;
         let server = thread::spawn(move || {
             let valid = format!(r#"{{"writer_id":"{id}","next_sequence":2,"next_match_epoch":2}}"#);
+            let throttled = format!("Retry-After: {}\r\n", server_retry.as_secs());
             for (code, headers, body) in [
                 (
                     "409 Conflict",
                     "Live-Match-Conflict: writer-busy\r\nRetry-After: 60\r\n",
                     "",
                 ),
-                ("429 Too Many Requests", "Retry-After: 7\r\n", ""),
+                ("429 Too Many Requests", throttled.as_str(), ""),
                 ("200 OK", "", "invalid"),
                 ("200 OK", "", valid.as_str()),
                 ("401 Unauthorized", "", ""),
@@ -744,7 +750,7 @@ mod tests {
         let client = client_builder().build().unwrap();
         let ask = || request_session(&client, &endpoint, "synthetic-test-only");
         assert!(matches!(ask(), Ok(SessionReply::Wait(d)) if d == MAX_RETRY));
-        assert!(matches!(ask(), Ok(SessionReply::Wait(d)) if d == Duration::from_secs(7)));
+        assert!(matches!(ask(), Ok(SessionReply::Wait(d)) if d == server_retry));
         assert!(matches!(ask(), Ok(SessionReply::Wait(d)) if d == MAX_RETRY));
         assert!(
             matches!(ask(), Ok(SessionReply::Granted(g)) if g.writer_id == id && g.next_sequence == 2 && g.next_match_epoch == 2)
@@ -911,7 +917,7 @@ mod tests {
         assert!(r
             .tick_with(
                 Ok(Some(1)),
-                now + Duration::from_secs(6),
+                now + PERIOD * 2,
                 || panic!(),
                 |_, _, payload| {
                     let p = serde_json::to_value(payload).unwrap();
@@ -927,7 +933,7 @@ mod tests {
         assert!(r
             .tick_with(
                 Ok(Some(1)),
-                now + Duration::from_secs(9),
+                now + PERIOD * 3,
                 || panic!(),
                 |_, _, _| Err(SendError::Fatal(FatalUpload::KeyRejected))
             )
@@ -935,7 +941,7 @@ mod tests {
         assert_eq!(r.phase, Phase::Stopped);
         r.tick_with(
             Ok(Some(1)),
-            now + Duration::from_secs(15),
+            now + PERIOD * 5,
             || panic!(),
             |_, _, _| panic!(),
         );
@@ -943,7 +949,7 @@ mod tests {
         assert!(r.fatal.is_none());
         r.tick_with(
             Ok(None),
-            now + Duration::from_secs(16),
+            now + PERIOD * 5 + IDLE,
             || panic!(),
             |_, _, _| panic!(),
         );
