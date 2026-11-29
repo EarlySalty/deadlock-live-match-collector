@@ -1150,6 +1150,28 @@
           "$ref": "#/$defs/objectives"
         }
       }
+    },
+    "session_reply": {
+      "description": "200 body of POST {endpoint}/session; not part of the upload body.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "writer_id",
+        "next_sequence",
+        "next_match_epoch"
+      ],
+      "properties": {
+        "writer_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "next_sequence": {
+          "const": 2
+        },
+        "next_match_epoch": {
+          "const": 2
+        }
+      }
     }
   }
 }

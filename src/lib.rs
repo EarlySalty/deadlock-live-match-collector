@@ -198,6 +198,7 @@ struct Announcer {
     shown: Status,
     candidate: Status,
     seen: u8,
+    settled: bool,
 }
 
 impl Announcer {
@@ -206,6 +207,7 @@ impl Announcer {
             shown: Status::Waiting,
             candidate: Status::Waiting,
             seen: 0,
+            settled: false,
         }
     }
 
@@ -213,9 +215,22 @@ impl Announcer {
         &self.shown
     }
 
+    #[cfg(any(windows, test))]
+    fn confirm_attach(&mut self) {
+        self.settled = true;
+    }
+
+    /// The shown status once a read succeeded or an observation confirmed or replaced the
+    /// initial one; `None` while nothing since [`Announcer::new`] proved an attach.
+    #[cfg(any(windows, test))]
+    fn settled(&self) -> Option<&Status> {
+        self.settled.then_some(&self.shown)
+    }
+
     fn observe(&mut self, status: Status) -> Option<String> {
         if status == self.shown {
             self.seen = 0;
+            self.settled = true;
             return None;
         }
         self.seen = if self.seen > 0 && status.continues(&self.candidate) {
@@ -228,6 +243,7 @@ impl Announcer {
             return None;
         }
         self.seen = 0;
+        self.settled = true;
         self.shown = status;
         Some(self.shown.message())
     }

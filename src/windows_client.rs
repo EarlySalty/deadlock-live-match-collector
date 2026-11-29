@@ -1,5 +1,5 @@
 use crate::{
-    desktop_runtime::{ConnectionProbe, Runtime, IDLE},
+    desktop_runtime::{ConnectionProbe, Phase, Runtime, IDLE},
     reader_source::open_source,
     secret,
     window_layout::{
@@ -52,6 +52,8 @@ const AUTO: usize = 102;
 const EXIT: usize = 103;
 const SHOW: usize = 104;
 const FORGET: usize = 105;
+/// Refresh interval of the window and tray status, in milliseconds for `SetTimer`.
+const UI_REFRESH_MS: u32 = 1000;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -230,13 +232,13 @@ fn worker(
     let mut runtime = Runtime::new(key);
     loop {
         let pid = detect();
-        runtime.tick(pid, Instant::now(), open_source);
+        let said = runtime.tick(pid, Instant::now(), open_source).to_owned();
         let phase = runtime.phase();
         let backend = probe.tick(
             token.as_deref().map(String::as_str),
             phase.connection_state(),
         );
-        let next = format!("{}\r\n{}", backend.label(), phase.label());
+        let next = status_lines(backend.label(), phase, &said);
         if let Ok(mut shared) = status.lock() {
             if shared.0 == generation {
                 shared.1 = next;
@@ -970,12 +972,24 @@ fn open_link(hwnd: HWND, url: &str) {
         }
     }
 }
+/// Joins backend label, phase label and, for a stopped upload, the reason and remedy
+/// that [`Runtime::tick`] returned, one per line.
+fn status_lines(backend: &str, phase: Phase, said: &str) -> String {
+    if phase == Phase::Stopped {
+        format!("{backend}\r\n{}\r\n{said}", phase.label())
+    } else {
+        format!("{backend}\r\n{}", phase.label())
+    }
+}
 fn show_status(ui: &Ui, status: &str) {
-    let (backend, game) = status
-        .split_once("\r\n")
-        .unwrap_or((status, "Spielstatus wird geprüft …"));
+    let mut lines = status.split("\r\n");
+    let backend = lines.next().unwrap_or(status);
+    let game = lines.next().unwrap_or("Spielstatus wird geprüft …");
     text(ui.status, backend);
     text(ui.game, game);
+    if let Some(reason) = lines.next() {
+        text(ui.notice, reason);
+    }
 }
 
 fn refresh_auto(ui: &Ui) {
@@ -1407,7 +1421,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                         );
                         UI.with(|cell| {
                             if let Some(ui) = cell.borrow().as_ref() {
-                                for line in ui.last.lines().take(2) {
+                                for line in ui.last.lines() {
                                     AppendMenuW(
                                         menu,
                                         MF_STRING | MF_GRAYED,
@@ -1646,7 +1660,7 @@ unsafe fn desktop(startup: bool) -> Result<(), &'static str> {
     let save = button("Verbinden", SAVE, (40, 382, 270, 38));
     let dashboard = button("Dashboard öffnen", DASH, (322, 382, 270, 38));
     let forget = button("Schlüssel entfernen", FORGET, (40, 430, 186, 32));
-    let notice = label("", SUBTLE, (238, 430, 354, 32));
+    let notice = label("", SUBTLE, (238, 430, 354, 66));
     let auto_label = label("Mit Windows starten", AUTO_LABEL, (80, 503, 420, 25));
     let auto_hint = label(
         "Beim Anmelden im Hintergrund starten",
@@ -1772,7 +1786,7 @@ unsafe fn desktop(startup: bool) -> Result<(), &'static str> {
             }
         }
     });
-    SetTimer(hwnd, 1, 1000, None);
+    SetTimer(hwnd, 1, UI_REFRESH_MS, None);
     updates::start();
     if !startup {
         show(hwnd);

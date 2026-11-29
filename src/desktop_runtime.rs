@@ -3,6 +3,14 @@ use std::time::Instant;
 use zeroize::Zeroizing;
 
 pub(crate) const IDLE: Duration = Duration::from_secs(2);
+const ATTACHING: &str = "Deadlock läuft. Der Collector verbindet sich mit dem Spiel.";
+/// Pause before the game source is opened again after an attach attempt failed.
+const SOURCE_RETRY: Duration = Duration::from_secs(5);
+/// Pause after the HTTPS client could not be set up.
+const SETUP_RETRY: Duration = SOURCE_RETRY.saturating_mul(2);
+/// Interval of the backend connection probe.
+#[cfg(windows)]
+const PROBE_INTERVAL: Duration = SOURCE_RETRY.saturating_mul(3);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Phase {
@@ -129,8 +137,10 @@ impl Runtime {
     }
     fn announce(&mut self, status: Status) -> &str {
         self.announcer.observe(status);
-        let shown = self.announcer.shown();
-        let (phase, message) = (Phase::of(shown), shown.message());
+        let (phase, message) = match self.announcer.settled() {
+            Some(shown) => (Phase::of(shown), shown.message()),
+            None => (Phase::Attaching, ATTACHING.to_owned()),
+        };
         self.show(phase, message)
     }
     pub(crate) fn set_token(&mut self, token: Option<Zeroizing<String>>) {
@@ -210,13 +220,17 @@ impl Runtime {
             empty => match open() {
                 Ok(source) => empty.insert(source),
                 Err(error) => {
-                    self.next = now + Duration::from_secs(5);
+                    self.next = now + SOURCE_RETRY;
                     let status = source_status(error);
                     return self.show(Phase::of(&status), status.message());
                 }
             },
         };
-        let (status, hint) = match read(source.as_mut(), &mut self.writer) {
+        let observed = read(source.as_mut(), &mut self.writer);
+        if observed.is_ok() {
+            self.announcer.confirm_attach();
+        }
+        let (status, hint) = match observed {
             Ok(_) if !self.leased => {
                 if now < self.session_next {
                     return self.show(
@@ -246,7 +260,7 @@ impl Runtime {
                         );
                     }
                     Err(SendError::Setup(reason)) => {
-                        self.next = now + Duration::from_secs(10);
+                        self.next = now + SETUP_RETRY;
                         return self.show(Phase::BackendError, reason);
                     }
                     Err(SendError::Fatal(error)) => {
@@ -263,7 +277,7 @@ impl Runtime {
                     }
                     Ok(result) => result,
                     Err(SendError::Setup(reason)) => {
-                        self.next = now + Duration::from_secs(10);
+                        self.next = now + SETUP_RETRY;
                         return self.show(Phase::BackendError, reason);
                     }
                     Err(SendError::Fatal(error)) => {
@@ -317,6 +331,14 @@ struct SessionGrant {
     next_sequence: u64,
     next_match_epoch: u64,
 }
+impl SessionGrant {
+    fn is_acceptable(&self) -> bool {
+        self.writer_id.get_version() == Some(uuid::Version::Random)
+            && self.writer_id.get_variant() == uuid::Variant::RFC4122
+            && self.next_sequence == 2
+            && self.next_match_epoch == 2
+    }
+}
 
 enum SessionReply {
     Granted(SessionGrant),
@@ -358,11 +380,7 @@ fn request_session(
             let Ok(grant) = serde_json::from_slice::<SessionGrant>(&bytes) else {
                 return wait();
             };
-            if grant.writer_id.get_version() != Some(uuid::Version::Random)
-                || grant.writer_id.get_variant() != uuid::Variant::RFC4122
-                || grant.next_sequence != 2
-                || grant.next_match_epoch != 2
-            {
+            if !grant.is_acceptable() {
                 return wait();
             }
             Ok(SessionReply::Granted(grant))
@@ -457,7 +475,7 @@ impl ConnectionProbe {
         if now < self.next {
             return self.status;
         }
-        self.next = now + Duration::from_secs(15);
+        self.next = now + PROBE_INTERVAL;
         let client = match &mut self.client {
             Some(client) => client,
             empty => match desktop_client() {
@@ -474,7 +492,7 @@ impl ConnectionProbe {
                 401 => Backend::KeyRejected,
                 410 => Backend::Obsolete,
                 429 | 503 => {
-                    self.next = now + Duration::from_secs(60);
+                    self.next = now + MAX_RETRY;
                     Backend::Busy
                 }
                 _ => Backend::Failed,
@@ -585,10 +603,10 @@ mod tests {
                 Ok(None),
             ])) as Box<dyn GameSource>)
         };
-        r.tick(Ok(Some(1)), now, source);
-        assert_eq!(r.phase, Phase::Attached);
+        assert!(r.tick(Ok(Some(1)), now, source).contains("verbindet sich"));
+        assert_eq!(r.phase, Phase::Attaching);
         r.tick(Ok(Some(1)), now + PERIOD, || panic!());
-        assert_eq!(r.phase, Phase::Attached);
+        assert_eq!(r.phase, Phase::Attaching);
         assert!(r
             .tick(Ok(Some(1)), now + PERIOD * 2, || panic!())
             .contains("nicht zum Lesen öffnen"));
@@ -662,6 +680,24 @@ mod tests {
             );
         }
         server.join().unwrap();
+    }
+
+    #[test]
+    fn documented_session_vectors_match_the_grant_check() {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../docs/contract/live-match-api-v3-vectors.json"
+        ))
+        .unwrap();
+        let session = &vectors["session"];
+        assert_eq!(session["path"], "/twitch/api/v3/live-match/session");
+        assert_eq!(session["busy_conflict"], "writer-busy");
+        let grant =
+            |v: &serde_json::Value| serde_json::from_value::<SessionGrant>(v.clone()).unwrap();
+        assert!(grant(&session["granted"]).is_acceptable());
+        for wait in session["waits"].as_array().unwrap() {
+            assert!(!grant(wait).is_acceptable(), "{wait}");
+        }
+        assert_eq!(vectors["presence_header"]["name"], "live-collector-state");
     }
 
     #[test]

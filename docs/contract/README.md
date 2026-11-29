@@ -60,7 +60,20 @@ The latest payload lives only in RAM. Display stale after 12 seconds; delete exp
 | 429 | Rate limit; Retry-After: 1 |
 | 503 | Unavailable |
 
-Authenticate before parsing; retain global ingress and per-key rate protection. HEAD on upload path validates active key without mutation (204/401/429/503), not writer binding or freshness. POST/HEAD empty responses, no-store. On temporary failures use bounded backoff and a newly read observation; do not resend an unacknowledged packet.
+Authenticate before parsing; retain global ingress and per-key rate protection. HEAD on upload path validates the active key (204/401/429/503), not writer binding or freshness. It may carry `live-collector-state` with exactly one of `waiting_for_game`, `waiting_for_source` or `running`; a recognised value records collector presence for the key, any other value is ignored, and no snapshot is stored. POST/HEAD empty responses, no-store. On temporary failures use bounded backoff and a newly read observation; do not resend an unacknowledged packet.
+
+## Writer session
+
+HTTPS POST {endpoint}/session (`/twitch/api/v3/live-match/session`), same Bearer key, empty body, no redirects. A desktop process calls it once, when it has an eligible source and no writer, and reuses the granted writer for its whole lifetime across game, process and network interruptions.
+
+| Response | Client behaviour |
+| --- | --- |
+| 200 | JSON [`session_reply`](live-match-api-v3.schema.json): `writer_id` (random UUIDv4), `next_sequence` and `next_match_epoch`. The client accepts it only when `writer_id` is a v4 RFC 4122 UUID and both counters are exactly 2; anything else, including unparsable JSON, is treated as a wait. Counters 1/1 are reserved for the lease, the first real observation uses the returned writer and counters. |
+| 409 with exactly one `Live-Match-Conflict: writer-busy` | Another writer is active; wait (`Retry-After: 60`) and ask again without rotating the key. Any other 409 is a fatal session conflict. |
+| 401 | Key rejected; fatal |
+| 410 | Obsolete API; fatal |
+| 429, 503 | Wait for `Retry-After`, at least the upload period |
+| other | Wait and ask again |
 
 ## Consumer and privacy boundary
 
