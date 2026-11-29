@@ -44,6 +44,16 @@ impl ReaderSource {
         }
         SourceError::Incompatible
     }
+
+    /// Counts a failed read against the attached reader. Once the budget runs out the
+    /// source stays on [`SourceError::ReadFailed`] while the supervisor waits to retry,
+    /// so a reader that keeps failing is reported as such rather than as a closed game.
+    fn read_failed(&mut self) -> SourceError {
+        if self.supervisor.failed() {
+            self.detached = SourceError::ReadFailed;
+        }
+        SourceError::ReadFailed
+    }
 }
 
 impl GameSource for ReaderSource {
@@ -71,12 +81,7 @@ impl GameSource for ReaderSource {
                     mapped
                 }
             },
-            Err(_) => {
-                if self.supervisor.failed() {
-                    self.detached = SourceError::NotRunning;
-                }
-                Err(SourceError::ReadFailed)
-            }
+            Err(_) => Err(self.read_failed()),
         }
     }
 }
@@ -173,7 +178,8 @@ fn side(team: Option<deadlock_reader::Team>, local: Option<deadlock_reader::Team
 }
 
 fn playing_seconds(clock: &MatchClock) -> Option<f32> {
-    let valid = clock.now.is_some_and(f32::is_finite)
+    let valid = clock.total_paused_ticks.is_some()
+        && clock.now.is_some_and(f32::is_finite)
         && clock.game_start_time.is_some_and(f32::is_finite)
         && clock.tick_rate.is_finite()
         && clock.tick_rate > 0.0;
@@ -372,6 +378,7 @@ pub(crate) mod tests {
             clock: MatchClock {
                 game_start_time: Some(100.0),
                 now: Some(400.0),
+                total_paused_ticks: Some(0),
                 ..Default::default()
             },
             dont_upload_stats: Some(false),
@@ -517,6 +524,26 @@ pub(crate) mod tests {
         assert!(catalog.localised_name(HeroId(0)).is_none());
     }
 
+    /// A reader that keeps failing to read is reported as such, not as a closed game,
+    /// and the shown status gets there through the announcer's patience.
+    #[test]
+    fn a_reader_that_keeps_failing_is_shown_as_read_failed() {
+        let mut source = ReaderSource::open().expect("the catalog loads");
+        let _ = source.poll();
+        let mut announcer = crate::Announcer::new();
+        let mut shown = None;
+        for _ in 0..deadlock_reader::supervise::DETACH_AFTER_FAILURES {
+            let error = source.read_failed();
+            shown = announcer.observe(crate::source_status(error)).or(shown);
+        }
+        while shown.is_none() {
+            let error = source.poll().expect_err("no reader is attached");
+            assert_eq!(error, SourceError::ReadFailed);
+            shown = announcer.observe(crate::source_status(error));
+        }
+        assert_eq!(*announcer.shown(), crate::Status::ReadFailed);
+    }
+
     #[test]
     fn broken_clock_yields_no_game_seconds() {
         assert_eq!(mapped(&live(3)).playing_seconds, Some(300.0));
@@ -525,6 +552,9 @@ pub(crate) mod tests {
         assert_eq!(mapped(&s).playing_seconds, None);
         let mut s = live(3);
         s.clock.now = Some(f32::NAN);
+        assert_eq!(mapped(&s).playing_seconds, None);
+        let mut s = live(3);
+        s.clock.total_paused_ticks = None;
         assert_eq!(mapped(&s).playing_seconds, None);
     }
 }

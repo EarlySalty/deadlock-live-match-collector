@@ -981,7 +981,7 @@ mod tests {
             .expect("the Hideout reports no match clock");
         assert!(before > 0.0, "the Hideout clock reads {before}");
 
-        std::thread::sleep(std::time::Duration::from_millis(400));
+        std::thread::sleep(crate::cache::DEFAULT_REFRESH * 4);
         let after = reader
             .live_snapshot()
             .expect("snapshot")

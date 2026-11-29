@@ -238,9 +238,9 @@ Four things that read plausibly but wrongly, all now handled:
   players. Teams: 0 Unassigned, 1 Spectator, 2 Amber, 3 Sapphire, 4 Neutral - names read
   from the game's own `C_Team::m_szTeamname`, not hardcoded.
 * **`m_bServerPaused` did not flip during a real pause** seen from a spectating client.
-  `PauseState` now reads all six pause fields and `is_paused()` ORs `m_bGamePaused`,
+  `PauseState` now reads all six pause fields and `paused()` ORs `m_bGamePaused`,
   `m_bServerPaused` and `m_nPauseStartTick != 0`, the last being the most direct
-  evidence.
+  evidence; with any of the three unread it answers `None` rather than "running".
 * **Objectives were 95% creeps.** The original's label table lumps lane troopers and
   neutral camps in with walkers and the Patron - about 340 creeps against 20 structures.
   `objectives` is now structures only; creeps remain available via `entities()`.

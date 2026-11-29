@@ -8,7 +8,7 @@ use crate::tunables::{DEFAULT_TICK_RATE, class_in};
 /// Everything the game exposes about the pause state.
 ///
 /// Several pause fields exist and it is not obvious which one a spectating client sees
-/// replicated, so all of them are surfaced and [`PauseState::is_paused`] combines them
+/// replicated, so all of them are surfaced and [`PauseState::paused`] combines them
 /// rather than trusting one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
@@ -30,33 +30,27 @@ pub struct PauseState {
 impl PauseState {
     /// Whether the match is currently paused.
     ///
-    /// True if any of the three independent signals says so. A spectating client did not
-    /// see `m_bServerPaused` flip during an observed pause, so relying on one field
-    /// misses real pauses; `m_nPauseStartTick` becoming non-zero is the most direct
-    /// evidence.
-    pub fn is_paused(&self) -> bool {
-        self.paused().unwrap_or(false)
-    }
-
-    /// Whether the match is currently paused, or `None` when none of the three signals
-    /// could be read.
-    ///
-    /// Unlike [`PauseState::is_paused`] this never turns "unreadable" into "running".
+    /// `Some(true)` if any of the three independent signals says so. A spectating client
+    /// did not see `m_bServerPaused` flip during an observed pause, so relying on one
+    /// field misses real pauses; `m_nPauseStartTick` becoming non-zero is the most direct
+    /// evidence. `Some(false)` only when all three were read and none says paused, and
+    /// `None` otherwise: an unread signal could be the one that would have said so.
     pub fn paused(&self) -> Option<bool> {
         let signals = [
             self.game_paused,
             self.server_paused,
             self.pause_start_tick.map(|tick| tick != 0),
         ];
-        signals
-            .into_iter()
-            .flatten()
-            .reduce(|any, next| any || next)
+        if signals.contains(&Some(true)) {
+            return Some(true);
+        }
+        signals.iter().all(Option::is_some).then_some(false)
     }
 
-    /// Whether any pause has happened this match.
-    pub fn ever_paused(&self) -> bool {
-        self.total_paused_ticks.unwrap_or(0) > 0
+    /// Whether any pause has happened this match, or `None` when
+    /// `m_nTotalPausedTicks` could not be read.
+    pub fn ever_paused(&self) -> Option<bool> {
+        self.total_paused_ticks.map(|ticks| ticks > 0)
     }
 }
 
@@ -118,8 +112,11 @@ impl MatchClock {
     }
 
     /// Seconds of actual play, with paused time removed.
+    ///
+    /// `None` when `m_nTotalPausedTicks` could not be read: counting unknown paused time
+    /// as zero would report paused seconds as played ones.
     pub fn playing_seconds(&self) -> Option<f32> {
-        let paused = self.total_paused_ticks.unwrap_or(0) as f32 / self.tick_rate;
+        let paused = self.total_paused_ticks? as f32 / self.tick_rate;
         Some((self.elapsed_seconds()? - paused).max(0.0))
     }
 
@@ -249,6 +246,18 @@ mod tests {
         assert_eq!(c.playing_seconds(), Some(80.0));
     }
 
+    #[test]
+    fn unknown_paused_ticks_yield_no_playing_time() {
+        let c = MatchClock {
+            game_start_time: Some(0.0),
+            now: Some(100.0),
+            ..Default::default()
+        };
+        assert_eq!(c.elapsed_seconds(), Some(100.0));
+        assert_eq!(c.playing_seconds(), None);
+        assert_eq!(c.display(), None);
+    }
+
     /// A spectating client did not see `m_bServerPaused` flip during a real pause, so
     /// any one signal is enough to call it paused.
     #[test]
@@ -260,8 +269,8 @@ mod tests {
             total_paused_ticks: Some(3011),
             ..Default::default()
         };
-        assert!(!none.is_paused());
-        assert!(none.ever_paused());
+        assert_eq!(none.paused(), Some(false));
+        assert_eq!(none.ever_paused(), Some(true));
 
         for s in [
             PauseState {
@@ -277,9 +286,45 @@ mod tests {
                 ..none
             },
         ] {
-            assert!(s.is_paused(), "{s:?}");
+            assert_eq!(s.paused(), Some(true), "{s:?}");
         }
+    }
 
-        assert!(!PauseState::default().is_paused());
+    /// An unread signal could be the one that would have said "paused", so a partial
+    /// read is never reported as running.
+    #[test]
+    fn a_missing_signal_never_reads_as_running() {
+        let running = PauseState {
+            game_paused: Some(false),
+            server_paused: Some(false),
+            pause_start_tick: Some(0),
+            total_paused_ticks: Some(0),
+            ..Default::default()
+        };
+        for s in [
+            PauseState {
+                game_paused: None,
+                ..running
+            },
+            PauseState {
+                server_paused: None,
+                ..running
+            },
+            PauseState {
+                pause_start_tick: None,
+                ..running
+            },
+            PauseState::default(),
+        ] {
+            assert_eq!(s.paused(), None, "{s:?}");
+        }
+        let paused_but_partial = PauseState {
+            game_paused: None,
+            pause_start_tick: Some(7),
+            ..running
+        };
+        assert_eq!(paused_but_partial.paused(), Some(true));
+        assert_eq!(running.ever_paused(), Some(false));
+        assert_eq!(PauseState::default().ever_paused(), None);
     }
 }

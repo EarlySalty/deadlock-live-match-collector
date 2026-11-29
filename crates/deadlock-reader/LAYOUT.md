@@ -288,8 +288,9 @@ timers and the two rejuvenator gold counters
 fetched in one bulk read that the snapshot, the clock and the objective timers share.
 
 `m_bServerPaused` alone is not sufficient: it was observed *not* flipping during a real
-pause seen from a spectating client. `is_paused()` ORs `m_bGamePaused`, `m_bServerPaused`
-and `m_nPauseStartTick != 0`, the last being the most direct evidence.
+pause seen from a spectating client. `paused()` ORs `m_bGamePaused`, `m_bServerPaused`
+and `m_nPauseStartTick != 0`, the last being the most direct evidence, and answers `None`
+unless either one signal says paused or all three were read.
 
 `m_iMidbossKillCount` is a kill count, not an aliveness flag — it went `0 → 1` when the
 Midboss died.

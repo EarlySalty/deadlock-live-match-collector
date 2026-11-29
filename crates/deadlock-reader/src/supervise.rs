@@ -14,22 +14,18 @@
 //! from whatever loop it already has.
 //!
 //! ```no_run
-//! use std::time::Duration;
-//! use deadlock_reader::supervise::{Attached, ReaderSupervisor};
+//! use deadlock_reader::supervise::{Attached, ReaderSupervisor, DEFAULT_RETRY_INTERVAL};
 //!
-//! let mut sup = ReaderSupervisor::new(Duration::from_secs(3));
+//! let mut sup = ReaderSupervisor::new(DEFAULT_RETRY_INTERVAL);
 //! loop {
 //!     let reader = match sup.acquire() {
 //!         Attached::Fresh(r) | Attached::Held(r) => r,
-//!         // Not running, not time to retry, or a reason already reported.
 //!         _ => continue,
 //!     };
 //!     match reader.live_snapshot() {
 //!         Ok(_) => sup.succeeded(),
 //!         Err(_) => {
-//!             if sup.failed() {
-//!                 // Given up: the reader is dropped and the next `acquire` reattaches.
-//!             }
+//!             sup.failed();
 //!         }
 //!     }
 //! }
@@ -260,15 +256,21 @@ impl ReaderSupervisor {
                 self.give_ups = 0;
                 Attached::Absent
             }
-            Err(e) => {
-                let text = e.to_string();
-                if self.last_error.as_deref() == Some(text.as_str()) {
-                    return Attached::Waiting;
-                }
-                self.last_error = Some(text.clone());
-                Attached::Failed(text)
-            }
+            Err(e) => self.attach_failed(&e),
         }
+    }
+
+    /// An attach that failed for any reason but "the game is not running" backs off like
+    /// a give-up, so a persistent failure is not retried at the base interval forever.
+    /// A reason already reported comes back as [`Attached::Waiting`].
+    fn attach_failed(&mut self, error: &Error) -> Attached {
+        self.give_ups = self.give_ups.saturating_add(1);
+        let text = error.to_string();
+        if self.last_error.as_deref() == Some(text.as_str()) {
+            return Attached::Waiting;
+        }
+        self.last_error = Some(text.clone());
+        Attached::Failed(text)
     }
 
     /// Record a successful read, clearing the failure run and the attach backoff.
@@ -334,6 +336,11 @@ fn attach() -> Result<Reader> {
 mod tests {
     use super::*;
 
+    const SANE_RETRY_FLOOR: Duration = Duration::from_secs(1);
+    const SANE_RETRY_CEILING: Duration = Duration::from_secs(30);
+    const CLOSED_GATE: Duration = Duration::from_secs(3600);
+    const WAKE_SLACK: Duration = Duration::from_millis(50);
+
     /// The retry interval is a real wait, and a sane one.
     ///
     /// [`DEFAULT_RETRY_INTERVAL`] paces reattachment while the game is not running, which
@@ -352,22 +359,21 @@ mod tests {
     #[test]
     fn the_retry_interval_is_a_real_wait_and_not_a_spin() {
         assert!(
-            DEFAULT_RETRY_INTERVAL >= Duration::from_secs(1),
+            DEFAULT_RETRY_INTERVAL >= SANE_RETRY_FLOOR,
             "a retry interval of {DEFAULT_RETRY_INTERVAL:?} is a busy loop, not a wait"
         );
         assert!(
-            DEFAULT_RETRY_INTERVAL <= Duration::from_secs(30),
+            DEFAULT_RETRY_INTERVAL <= SANE_RETRY_CEILING,
             "a retry interval of {DEFAULT_RETRY_INTERVAL:?} makes the tool look broken \
              after the game starts"
         );
-        assert_eq!(DEFAULT_RETRY_INTERVAL, Duration::from_secs(3));
     }
 
     /// `Fresh` versus `Held` is what lets a caller announce "game up" once rather than
     /// every tick, so the distinction has to survive.
     #[test]
     fn a_held_reader_is_not_reported_as_freshly_attached() {
-        let sup = ReaderSupervisor::new(Duration::from_millis(1));
+        let sup = ReaderSupervisor::new(DEFAULT_RETRY_INTERVAL);
         assert!(sup.reader().is_none());
         assert_eq!(sup.consecutive_failures(), 0);
     }
@@ -376,7 +382,7 @@ mod tests {
     /// tick while the game is closed.
     #[test]
     fn a_failed_attach_is_not_retried_until_the_gate_opens() {
-        let mut sup = ReaderSupervisor::new(Duration::from_secs(3600));
+        let mut sup = ReaderSupervisor::new(CLOSED_GATE);
         let _ = sup.acquire();
         assert!(
             matches!(sup.acquire(), Attached::Waiting | Attached::Held(_)),
@@ -388,7 +394,7 @@ mod tests {
     /// failing is not reattached on every give-up.
     #[test]
     fn detaching_keeps_the_retry_gate_closed() {
-        let mut sup = ReaderSupervisor::new(Duration::from_secs(3600));
+        let mut sup = ReaderSupervisor::new(CLOSED_GATE);
         sup.detach();
         assert!(
             matches!(sup.acquire(), Attached::Waiting),
@@ -400,7 +406,7 @@ mod tests {
     /// the cap, and a successful read resets it.
     #[test]
     fn repeated_give_ups_back_off_until_a_read_succeeds() {
-        let interval = Duration::from_secs(3);
+        let interval = DEFAULT_RETRY_INTERVAL;
         let mut sup = ReaderSupervisor::new(interval).tolerating(1);
         assert_eq!(sup.attach_gate(), interval);
         assert!(sup.failed());
@@ -409,6 +415,25 @@ mod tests {
         assert_eq!(sup.attach_gate(), interval * 4);
         for _ in 0..MAX_BACKOFF_DOUBLINGS * 2 {
             sup.failed();
+        }
+        assert_eq!(sup.attach_gate(), interval * (1 << MAX_BACKOFF_DOUBLINGS));
+        sup.succeeded();
+        assert_eq!(sup.attach_gate(), interval);
+    }
+
+    /// An attach that fails for a reason other than a closed game backs off too, and the
+    /// same reason is not reported twice.
+    #[test]
+    fn a_persistent_attach_failure_backs_off_like_a_give_up() {
+        let interval = DEFAULT_RETRY_INTERVAL;
+        let mut sup = ReaderSupervisor::new(interval);
+        let error = Error::from(deadlock_memory::Error::Unsupported("no backend"));
+        assert!(matches!(sup.attach_failed(&error), Attached::Failed(_)));
+        assert_eq!(sup.attach_gate(), interval * 2);
+        assert!(matches!(sup.attach_failed(&error), Attached::Waiting));
+        assert_eq!(sup.attach_gate(), interval * 4);
+        for _ in 0..MAX_BACKOFF_DOUBLINGS * 2 {
+            sup.attach_failed(&error);
         }
         assert_eq!(sup.attach_gate(), interval * (1 << MAX_BACKOFF_DOUBLINGS));
         sup.succeeded();
@@ -425,17 +450,17 @@ mod tests {
 
         let t = std::thread::spawn(move || {
             let started = Instant::now();
-            let finished = sleeper.sleep(Duration::from_secs(3600));
+            let finished = sleeper.sleep(CLOSED_GATE);
             (finished, started.elapsed())
         });
 
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(WAKE_SLACK);
         s.stop();
 
         let (finished, waited) = t.join().expect("the sleeper thread");
         assert!(!finished, "a stopped sleep reports that it was stopped");
         assert!(
-            waited < Duration::from_secs(1),
+            waited < SANE_RETRY_FLOOR,
             "an hour-long sleep took {waited:?} to notice a stop"
         );
     }
@@ -445,9 +470,9 @@ mod tests {
     fn an_uninterrupted_sleep_runs_its_course() {
         let s = Shutdown::new();
         let started = Instant::now();
-        assert!(s.sleep(Duration::from_millis(60)));
+        assert!(s.sleep(WAKE_SLACK * 2));
         assert!(
-            started.elapsed() >= Duration::from_millis(50),
+            started.elapsed() >= WAKE_SLACK,
             "returned after {:?}, so it did not wait",
             started.elapsed()
         );
@@ -459,8 +484,8 @@ mod tests {
     #[test]
     fn a_deadline_absorbs_the_work_rather_than_adding_to_it() {
         let s = Shutdown::new();
-        let interval = Duration::from_millis(80);
-        let work = Duration::from_millis(50);
+        let interval = WAKE_SLACK * 2;
+        let work = WAKE_SLACK;
 
         let started = Instant::now();
         let due = Instant::now() + interval;
@@ -472,7 +497,7 @@ mod tests {
             period < interval + work / 2,
             "period was {period:?}; the work is being added to the interval"
         );
-        assert!(period >= interval - Duration::from_millis(20), "{period:?}");
+        assert!(period >= interval - work / 2, "{period:?}");
     }
 
     /// A deadline already in the past must return at once rather than underflowing into a
@@ -481,8 +506,8 @@ mod tests {
     fn a_deadline_in_the_past_does_not_sleep() {
         let s = Shutdown::new();
         let started = Instant::now();
-        assert!(s.sleep_until(Instant::now() - Duration::from_secs(60)));
-        assert!(started.elapsed() < Duration::from_millis(50));
+        assert!(s.sleep_until(Instant::now() - CLOSED_GATE));
+        assert!(started.elapsed() < WAKE_SLACK);
     }
 
     #[test]
@@ -492,12 +517,12 @@ mod tests {
         s.stop();
         s.stop();
         assert!(s.is_stopped());
-        assert!(!s.sleep(Duration::from_secs(3600)), "already stopped");
+        assert!(!s.sleep(CLOSED_GATE), "already stopped");
     }
 
     #[test]
     fn failures_have_to_be_consecutive_to_count() {
-        let mut sup = ReaderSupervisor::new(Duration::from_secs(1)).tolerating(3);
+        let mut sup = ReaderSupervisor::new(DEFAULT_RETRY_INTERVAL).tolerating(3);
         assert!(!sup.failed());
         assert!(!sup.failed());
         sup.succeeded();

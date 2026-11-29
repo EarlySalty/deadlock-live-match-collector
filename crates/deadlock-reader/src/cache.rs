@@ -48,8 +48,7 @@
 //! ```no_run
 //! # #[cfg(windows)]
 //! # fn main() -> Result<(), deadlock_reader::Error> {
-//! use std::time::Duration;
-//! use deadlock_reader::{cache::SnapshotCache, Reader};
+//! use deadlock_reader::{cache::{DEFAULT_REFRESH, SnapshotCache}, Reader};
 //!
 //! let reader = Reader::attach()?;
 //! let mut cache = SnapshotCache::new();
@@ -57,7 +56,7 @@
 //!     if let Some(snap) = reader.live_snapshot_cached(&mut cache)? {
 //!         println!("{:?}", snap.timers.display());
 //!     }
-//!     std::thread::sleep(Duration::from_millis(50));
+//!     std::thread::sleep(DEFAULT_REFRESH / 2);
 //! }
 //! # }
 //! # #[cfg(not(windows))]
@@ -360,13 +359,14 @@ mod tests {
     #[test]
     fn a_normal_interval_reuses_until_it_lapses() {
         let (full, mock) = one_pinned_entity();
-        let mut c = SnapshotCache::every(Duration::from_millis(1));
+        let window = DEFAULT_REFRESH / 100;
+        let mut c = SnapshotCache::every(window);
         c.store(&full, &Tunables::default());
         assert!(
             c.usable(&mock),
             "inside the window the pinned set is reused"
         );
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(window * 5);
         assert!(!c.usable(&mock), "past the window it must re-walk");
     }
 

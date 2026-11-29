@@ -280,6 +280,12 @@
     },
     {
       "class": "C_CitadelGameRules",
+      "field": "m_nTotalPausedTicks",
+      "fallback": null,
+      "inferred": false
+    },
+    {
+      "class": "C_CitadelGameRules",
       "field": "m_unMatchID",
       "fallback": null,
       "inferred": false

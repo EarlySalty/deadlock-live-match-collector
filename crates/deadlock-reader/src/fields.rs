@@ -317,6 +317,12 @@ pub static WIN64_FIELDS: &[FieldSpec] = &[
     },
     FieldSpec {
         class: "C_CitadelGameRules",
+        field: "m_nTotalPausedTicks",
+        fallback: None,
+        inferred: false,
+    },
+    FieldSpec {
+        class: "C_CitadelGameRules",
         field: "m_unMatchID",
         fallback: None,
         inferred: false,

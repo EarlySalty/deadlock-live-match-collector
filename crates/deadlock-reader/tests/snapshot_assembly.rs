@@ -140,6 +140,8 @@ mod off {
     pub const NOT_SCORED: u32 = 0x240;
     pub const EXPECTED_PLAYERS: u32 = 0x244;
     pub const DONT_UPLOAD: u32 = 0x248;
+    pub const SERVER_PAUSED: u32 = 0x24c;
+    pub const PAUSE_START_TICK: u32 = 0x250;
     pub const CTRL_TEAM: u32 = 0x300;
     pub const LOBBY_SLOT: u32 = 0x304;
     pub const STEAM_ID: u32 = 0x308;
@@ -165,6 +167,11 @@ mod off {
 
 /// The classes the snapshot reads, plus filler to clear `MIN_PLAUSIBLE_CLASSES`.
 fn build_schema(f: &mut Fixture) -> Vec<(String, u64)> {
+    build_schema_without(f, &[])
+}
+
+/// [`build_schema`], with the named `C_CitadelGameRules` fields left out of the schema.
+fn build_schema_without(f: &mut Fixture, omitted_rules_fields: &[&str]) -> Vec<(String, u64)> {
     let base_entity = f.class(
         "C_BaseEntity",
         INSTANCE_SIZE as u32,
@@ -183,26 +190,32 @@ fn build_schema(f: &mut Fixture) -> Vec<(String, u64)> {
         out.push((name.to_string(), binding));
     };
 
+    let rules_fields: Vec<(&str, u32)> = [
+        ("m_eGameState", off::GAME_STATE),
+        ("m_eMatchMode", off::MATCH_MODE),
+        ("m_eGameMode", off::GAME_MODE),
+        ("m_unMatchID", off::MATCH_ID),
+        ("m_flGameStartTime", off::GAME_START),
+        ("m_nTotalPausedTicks", off::PAUSED_TICKS),
+        ("m_bGamePaused", off::GAME_PAUSED),
+        ("m_bServerPaused", off::SERVER_PAUSED),
+        ("m_nPauseStartTick", off::PAUSE_START_TICK),
+        ("m_iMidbossKillCount", off::MIDBOSS_KILLS),
+        ("m_tNextMidBossSpawnTime", off::MIDBOSS_SPAWN),
+        ("m_iAmberRejuvCount", off::AMBER_REJUV),
+        ("m_iSapphireRejuvCount", off::SAPPHIRE_REJUV),
+        ("m_bMatchNotScored", off::NOT_SCORED),
+        ("m_unExpectedPlayerCount", off::EXPECTED_PLAYERS),
+        ("m_bDontUploadStats", off::DONT_UPLOAD),
+    ]
+    .into_iter()
+    .filter(|(name, _)| !omitted_rules_fields.contains(name))
+    .collect();
     let rules = f.class(
         "C_CitadelGameRules",
         INSTANCE_SIZE as u32,
         None,
-        &[
-            ("m_eGameState", off::GAME_STATE),
-            ("m_eMatchMode", off::MATCH_MODE),
-            ("m_eGameMode", off::GAME_MODE),
-            ("m_unMatchID", off::MATCH_ID),
-            ("m_flGameStartTime", off::GAME_START),
-            ("m_nTotalPausedTicks", off::PAUSED_TICKS),
-            ("m_bGamePaused", off::GAME_PAUSED),
-            ("m_iMidbossKillCount", off::MIDBOSS_KILLS),
-            ("m_tNextMidBossSpawnTime", off::MIDBOSS_SPAWN),
-            ("m_iAmberRejuvCount", off::AMBER_REJUV),
-            ("m_iSapphireRejuvCount", off::SAPPHIRE_REJUV),
-            ("m_bMatchNotScored", off::NOT_SCORED),
-            ("m_unExpectedPlayerCount", off::EXPECTED_PLAYERS),
-            ("m_bDontUploadStats", off::DONT_UPLOAD),
-        ],
+        &rules_fields,
     );
     add("C_CitadelGameRules", rules, &mut out);
 
@@ -382,9 +395,18 @@ fn synthetic_match() -> Reader {
 /// refused rather than guessed and the pointer reads as absent - which is the exact
 /// condition that used to be reported as "not in a match".
 fn synthetic_match_with_rules_schema(rules_in_schema: bool) -> Reader {
+    synthetic_match_with(rules_in_schema, &[])
+}
+
+/// The synthetic client with the named `C_CitadelGameRules` fields missing from the schema.
+fn synthetic_match_without(omitted_rules_fields: &[&str]) -> Reader {
+    synthetic_match_with(true, omitted_rules_fields)
+}
+
+fn synthetic_match_with(rules_in_schema: bool, omitted_rules_fields: &[&str]) -> Reader {
     let mut f = Fixture::new();
 
-    let classes = build_schema(&mut f);
+    let classes = build_schema_without(&mut f, omitted_rules_fields);
     let classes: Vec<(String, u64)> = if rules_in_schema {
         classes
     } else {
@@ -403,6 +425,8 @@ fn synthetic_match_with_rules_schema(rules_in_schema: bool) -> Reader {
     f.poke_f32(rules, off::GAME_START as u64, 100.0);
     f.poke_u32(rules, off::PAUSED_TICKS as u64, 64);
     f.poke_u8(rules, off::GAME_PAUSED as u64, 0);
+    f.poke_u8(rules, off::SERVER_PAUSED as u64, 0);
+    f.poke_u32(rules, off::PAUSE_START_TICK as u64, 0);
     f.poke_u32(rules, off::MIDBOSS_KILLS as u64, 2);
     f.poke_f32(rules, off::MIDBOSS_SPAWN as u64, 900.0);
     f.poke_u32(rules, off::AMBER_REJUV as u64, 1);
@@ -753,6 +777,91 @@ fn a_client_with_no_game_rules_yields_no_snapshot() {
     );
     let r = into_reader(f, entity_system, schema_system);
     assert!(r.live_snapshot().unwrap().is_none());
+}
+
+const PAUSE_FIELDS: [&str; 4] = [
+    "m_bGamePaused",
+    "m_bServerPaused",
+    "m_nPauseStartTick",
+    "m_nTotalPausedTicks",
+];
+
+fn missing_fields(s: &deadlock_reader::snapshot::LiveSnapshot) -> Vec<String> {
+    let mut found: Vec<String> = s
+        .drift
+        .iter()
+        .filter_map(|d| match d {
+            deadlock_reader::Drift::MissingField { class, field } => {
+                assert_eq!(class, "C_CitadelGameRules");
+                Some(field.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// Each pause or paused-tick field the schema cannot place is reported as drift on its
+/// own, and a partial pause read is never a definite "running".
+#[test]
+fn every_missing_pause_field_is_drift_and_never_reads_as_running() {
+    for field in PAUSE_FIELDS {
+        let r = synthetic_match_without(&[field]);
+        let s = r.live_snapshot().expect("read").expect("a match");
+        assert_eq!(missing_fields(&s), vec![field.to_owned()], "{field}");
+        if field == "m_nTotalPausedTicks" {
+            assert_eq!(s.paused, Some(false));
+            assert_eq!(s.clock.playing_seconds(), None);
+            assert_eq!(s.timers.match_time, None);
+        } else {
+            assert_eq!(s.paused, None, "{field}");
+            assert_eq!(s.clock.playing_seconds(), Some(711.5));
+        }
+    }
+
+    let r = synthetic_match_without(&PAUSE_FIELDS);
+    let s = r.live_snapshot().expect("read").expect("a match");
+    let mut all: Vec<String> = PAUSE_FIELDS.iter().map(|f| (*f).to_owned()).collect();
+    all.sort();
+    assert_eq!(missing_fields(&s), all);
+    assert_eq!(s.paused, None);
+    assert_eq!(s.pause.ever_paused(), None);
+    assert_eq!(s.clock.playing_seconds(), None);
+}
+
+/// A rules class the schema declares with no fields still reports every pause field.
+#[test]
+fn an_empty_rules_schema_reports_every_pause_field() {
+    let every_rules_field = [
+        "m_eGameState",
+        "m_eMatchMode",
+        "m_eGameMode",
+        "m_unMatchID",
+        "m_flGameStartTime",
+        "m_nTotalPausedTicks",
+        "m_bGamePaused",
+        "m_bServerPaused",
+        "m_nPauseStartTick",
+        "m_iMidbossKillCount",
+        "m_tNextMidBossSpawnTime",
+        "m_iAmberRejuvCount",
+        "m_iSapphireRejuvCount",
+        "m_bMatchNotScored",
+        "m_unExpectedPlayerCount",
+        "m_bDontUploadStats",
+    ];
+    let r = synthetic_match_without(&every_rules_field);
+    let mut all: Vec<String> = PAUSE_FIELDS.iter().map(|f| (*f).to_owned()).collect();
+    all.sort();
+    match r.live_snapshot() {
+        Ok(Some(s)) => {
+            assert_eq!(missing_fields(&s), all);
+            assert_eq!(s.paused, None);
+            assert_eq!(s.clock.playing_seconds(), None);
+        }
+        other => panic!("an empty rules class still yields a snapshot: {other:?}"),
+    }
 }
 
 /// A healthy client must report nothing, or the signal is noise.

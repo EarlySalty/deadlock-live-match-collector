@@ -12,7 +12,7 @@ directory keeps the upstream `LICENSE-MIT` and `LICENSE-APACHE` files unchanged.
 
 ## What was trimmed
 
-Only removals and the local changes listed below; no reading logic was rewritten.
+Removals, plus the local changes listed here and under "Local logic changes".
 
 - Workspace: the upstream workspace manifest, apps (`dlrs`, overlay) and every crate the
   reader path does not need (`deadlock-events`, `deadlock-walker`, `deadlock-replay`,
@@ -55,12 +55,52 @@ Only removals and the local changes listed below; no reading logic was rewritten
 - `deadlock-reader`: the tests `overridden_class_names_stay_pinned` and `overrides_stick`
   build their `Tunables` with struct update syntax instead of a clippy `allow`.
 
+## Local logic changes
+
+These change what the reader reports, not only what is compiled. Each one has to be
+reapplied after a refresh.
+
+- `deadlock-reader` `Drift::MissingField { class, field }` (`drift.rs`): a field the
+  reader needs that has neither a schema offset nor a baked fallback. It is counted as
+  drift, so the collector reports an outdated reader instead of a default value. The
+  doc comments of `Drift::is_corrupting` and `Reader` were adjusted to name it.
+- `deadlock-reader` `snapshot/mod.rs`: `PAUSE_FIELDS` lists `m_bGamePaused`,
+  `m_bServerPaused`, `m_nPauseStartTick` and `m_nTotalPausedTicks`, and
+  `note_missing_fields` records a `Drift::MissingField` for each one the schema cannot
+  place, on every `LiveSnapshot::build`.
+- `deadlock-reader` `snapshot/clock.rs`: `PauseState::is_paused` was replaced by
+  `PauseState::paused() -> Option<bool>`, which is `Some(true)` when any read signal says
+  paused, `Some(false)` only when all three were read and none does, and `None`
+  otherwise. `PauseState::ever_paused` returns `Option<bool>` and is `None` without
+  `m_nTotalPausedTicks`. `MatchClock::playing_seconds` (and so `display` and the
+  timers' `match_time`) is `None` when `m_nTotalPausedTicks` is unknown instead of
+  counting unknown paused time as zero. `LiveSnapshot::paused` follows `paused()`;
+  `LAYOUT.md` and `README.md` describe the new semantics.
+- `deadlock-reader` `fields.rs` and `schema-fields.json`: rows for
+  `C_CitadelGameRules::m_bGamePaused`, `m_nPauseStartTick` and `m_nTotalPausedTicks`
+  (no fallback), so the schema check covers every pause field. The
+  `schema_fields_json` test no longer names a row count.
+- `deadlock-reader` `supervise.rs`: `detach` keeps the retry gate closed instead of
+  clearing it, and `attach_gate` doubles the retry interval per give-up and per failed
+  attach of any kind other than "the game is not running", at most
+  `MAX_BACKOFF_DOUBLINGS` times, until a read succeeds. `ProcessNotFound` resets it.
+- `deadlock-reader` `cache.rs`, `timers.rs`, `supervise.rs`: test and doc durations are
+  derived from `DEFAULT_REFRESH` and `DEFAULT_RETRY_INTERVAL` or named test constants
+  instead of literals.
+- `deadlock-memory`, `deadlock-reader`: the Windows-only doctests are wrapped in
+  `#[cfg(windows)] fn main` so they compile on every host.
+
+Every other field without a fallback row stays `Option` through to the collector's
+sample: team sums carry `complete`, timers keep `None`, and nothing is folded into a
+definite default, so only the pause and clock fields are promoted to drift.
+
 ## Refreshing
 
-`assets/heroes.json` is a per-game-version snapshot. The collector embeds it with `include_str!` and parses it through `HeroCatalog::from_json`, so a broken snapshot is reported as an outdated source instead of a panic. A new hero that is not in it is
-uploaded without a hero name (the collector never invents one). To refresh it, or to move
-to a newer upstream revision, copy the crates again from the chosen upstream revision,
-repeat the removals above, update the revision here and regenerate
+`assets/heroes.json` is a per-game-version snapshot. The collector embeds it with `include_str!` and parses it through `HeroCatalog::from_json`, so a broken snapshot is reported as an outdated source instead of a panic. While the local player's hero is not in it, nothing is
+uploaded for that match and the collector shows that it needs an update (the collector
+never invents a name). To refresh it, or to move to a newer upstream revision, copy the
+crates again from the chosen upstream revision, repeat the removals above, reapply every
+change under "Local logic changes", update the revision here and regenerate
 `packaging/third-party-notices.zip` with `python3 packaging/release_assets.py
 write-notices <package zip>`.
 

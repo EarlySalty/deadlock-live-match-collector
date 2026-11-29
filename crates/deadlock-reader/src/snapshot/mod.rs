@@ -81,8 +81,15 @@ const RULES_FIELDS: &[&str] = &[
     "m_nSapphireGold",
     "m_vKothCashInCurrentLocation",
 ];
-/// The fields [`PauseState::paused`] combines.
-const PAUSE_SIGNALS: &[&str] = &["m_bGamePaused", "m_bServerPaused", "m_nPauseStartTick"];
+/// The pause and clock fields the collector cannot fold into a default: the three
+/// signals [`PauseState::paused`] combines and `m_nTotalPausedTicks`, without which
+/// [`MatchClock::playing_seconds`] is unknown.
+const PAUSE_FIELDS: &[&str] = &[
+    "m_bGamePaused",
+    "m_bServerPaused",
+    "m_nPauseStartTick",
+    "m_nTotalPausedTicks",
+];
 
 /// Records a [`Drift::MissingField`] for every field of `class` the schema cannot place.
 fn note_missing_fields(reader: &Reader, class: &str, fields: &[&str]) {
@@ -312,8 +319,9 @@ pub struct LiveSnapshot {
     ///
     /// `0` in the Hideout and `u32::MAX` in some unset states; nothing here interprets it.
     pub expected_player_count: Option<u32>,
-    /// Whether the match is paused, combining every available signal; `None` when none
-    /// of them could be read, which also records a [`Drift::MissingField`] per schema miss.
+    /// Whether the match is paused; see [`PauseState::paused`]. `None` unless one signal
+    /// says paused or all three were read. Every pause or paused-tick field the schema
+    /// cannot place records a [`Drift::MissingField`], whatever this value is.
     pub paused: Option<bool>,
     /// The individual pause fields, for callers that want to see which one fired.
     pub pause: PauseState,
@@ -526,9 +534,7 @@ impl LiveSnapshot {
             pausing_player_id: rules.u32(RULES, "m_pausingPlayerId"),
         };
 
-        if pause.paused().is_none() {
-            note_missing_fields(reader, RULES, PAUSE_SIGNALS);
-        }
+        note_missing_fields(reader, RULES, PAUSE_FIELDS);
 
         let street_brawl = read_street_brawl(reader, &rules);
 
@@ -1243,6 +1249,7 @@ mod tests {
             clock: MatchClock {
                 game_start_time: Some(100.0),
                 now: Some(100.0),
+                total_paused_ticks: Some(0),
                 ..Default::default()
             },
             teams: vec![TeamStats {
@@ -1265,6 +1272,7 @@ mod tests {
             clock: MatchClock {
                 game_start_time: Some(0.0),
                 now: Some(600.0),
+                total_paused_ticks: Some(0),
                 tick_rate: 64.0,
                 ..Default::default()
             },
