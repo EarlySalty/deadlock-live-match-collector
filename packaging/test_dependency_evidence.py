@@ -1,9 +1,10 @@
 import unittest
 from dependency_evidence import inventory, locked_blocked
 
-def graph(name="serde", source="registry+https://github.com/rust-lang/crates.io-index"):
+def graph(name="serde", source="registry+https://github.com/rust-lang/crates.io-index", member=False):
     return {"packages": [{"id": "root", "name": "collector", "version": "1", "source": None},
                          {"id": "dep", "name": name, "version": "1", "source": source}],
+            "workspace_members": ["root", "dep"] if member else ["root"],
             "resolve": {"nodes": [{"id": "root", "dependencies": ["dep"]}, {"id": "dep", "dependencies": []}]}}
 
 class GraphTests(unittest.TestCase):
@@ -13,15 +14,29 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(len(sbom["components"]), 2)
         self.assertEqual(len(sbom["dependencies"]), 2)
 
+    def test_vendored_workspace_members_are_allowed(self):
+        for name in ("deadlock-reader", "deadlock-memory", "deadlock-core", "deadlock-data"):
+            with self.subTest(name=name):
+                self.assertEqual(inventory(graph(name, None, member=True))[1], [])
+
     def test_names_and_origins(self):
-        for name, source in (("deadlock-reader", None), ("deadlock-memory", None),
-                             ("source2", None), ("renamed", "git+https://github.com/deadlock-plus/other#123"),
+        for name, source in (("deadlock-reader", None), ("source2", None),
+                             ("source2", "registry+https://github.com/rust-lang/crates.io-index"),
+                             ("deadlock-reader", "git+https://github.com/deadlock-plus/deadlock-rs#8b408b9"),
+                             ("renamed", "git+https://github.com/deadlock-plus/other#123"),
+                             ("renamed", "registry+https://example.com/index"),
                              ("renamed", "git+https://github.com/other/source2-rs#123")):
             with self.subTest(name=name, source=source):
                 self.assertEqual(len(inventory(graph(name, source))[1]), 1)
 
     def test_lock_only(self):
         self.assertEqual(locked_blocked({"package": [{"name": "source2", "version": "1"}]}), ["source2@1"])
+        self.assertEqual(locked_blocked({"package": [
+            {"name": "deadlock-reader", "version": "0.1.0", "source": "git+https://github.com/deadlock-plus/deadlock-rs#8b408b9"},
+            {"name": "unknown-path", "version": "1"},
+            {"name": "deadlock-reader", "version": "0.1.0"},
+            {"name": "serde", "version": "1", "source": "registry+https://github.com/rust-lang/crates.io-index"}]}),
+            ["deadlock-reader@0.1.0", "unknown-path@1"])
 
     def test_incomplete(self):
         data = graph()

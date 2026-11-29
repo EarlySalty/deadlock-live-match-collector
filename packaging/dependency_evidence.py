@@ -7,7 +7,17 @@ import sys
 import tomllib
 from pathlib import Path
 
-FORBIDDEN = re.compile(r"deadlock[-_]?plus|deadlock[-_]?(rs|reader|core|data|memory)|source2(?:[-_]rs)?", re.I)
+CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
+VENDORED = {"deadlock-core", "deadlock-data", "deadlock-memory", "deadlock-reader"}
+FORBIDDEN = re.compile(r"source2(?:[-_]rs)?|valveprotos|haste[-_]", re.I)
+
+
+def disallowed(name, source, workspace_member):
+    if FORBIDDEN.search(name) or FORBIDDEN.search(source or ""):
+        return True
+    if source is None:
+        return not workspace_member
+    return source != CRATES_IO
 
 def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -21,14 +31,15 @@ def inventory(metadata):
     refs = {p["id"]: f"{p['name']}@{p['version']}#{hashlib.sha256((p.get('source') or 'workspace').encode()).hexdigest()[:16]}" for p in packages}
     if len(set(refs.values())) != len(refs):
         raise ValueError("ambiguous package identifiers")
+    members = set(metadata.get("workspace_members") or ())
     components, dependencies, blocked = [], [], []
     for p in packages:
         source = p.get("source")
         ref = refs[p["id"]]
-        if FORBIDDEN.search(p["name"]) or FORBIDDEN.search(source or ""):
+        if disallowed(p["name"], source, p["id"] in members):
             blocked.append(ref)
         component = {"type": "library", "bom-ref": ref, "name": p["name"], "version": p["version"]}
-        if source and source.startswith("registry+https://github.com/rust-lang/crates.io-index"):
+        if source == CRATES_IO:
             component["purl"] = f"pkg:cargo/{p['name']}@{p['version']}"
         components.append(component)
     for n in nodes:
@@ -39,7 +50,8 @@ def inventory(metadata):
 
 def locked_blocked(lock):
     return sorted({f"{p['name']}@{p['version']}" for p in lock["package"]
-                   if FORBIDDEN.search(p["name"]) or FORBIDDEN.search(p.get("source", ""))})
+                   if disallowed(p["name"], p.get("source"), p["name"] in VENDORED
+                                 or p["name"] == "live-match-collector")})
 
 def main():
     out = Path(sys.argv[1])

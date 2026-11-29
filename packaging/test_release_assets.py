@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from release_assets import EVIDENCE, download_notes, verify_assets
+from release_assets import EVIDENCE, download_notes, verify_assets, verify_notices, write_notices
 from verify_draft import expected_assets
 
 
@@ -69,3 +69,17 @@ class ReleaseAssetTests(unittest.TestCase):
         for invalid in ("", "0", "https://example.com"):
             with self.assertRaises(ValueError):
                 download_notes(*args[:4], invalid, *args[5:])
+
+    def test_regenerated_notices_match_package_and_are_deterministic(self):
+        with zipfile.ZipFile(self.archive, "a") as package:
+            package.writestr("Lizenzen/vendored/LICENSE-MIT", b"vendored notice")
+        regenerated = self.dist / "regenerated.zip"
+        write_notices(self.archive, regenerated)
+        first = regenerated.read_bytes()
+        write_notices(self.archive, regenerated)
+        self.assertEqual(regenerated.read_bytes(), first)
+        verify_notices(self.archive, regenerated)
+        with zipfile.ZipFile(regenerated) as notices:
+            self.assertEqual(notices.namelist(), ["Lizenzen/dependency/LICENSE", "Lizenzen/vendored/LICENSE-MIT"])
+        with self.assertRaises(ValueError):
+            verify_notices(self.archive, self.notices)

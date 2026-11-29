@@ -81,6 +81,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "deadlock-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "deadlock-data"
+version = "0.1.0"
+dependencies = [
+ "deadlock-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "deadlock-memory"
+version = "0.1.0"
+dependencies = [
+ "deadlock-memory",
+ "libc",
+ "memchr",
+ "serde",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "deadlock-reader"
+version = "0.1.0"
+dependencies = [
+ "deadlock-core",
+ "deadlock-memory",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "displaydoc"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -427,8 +464,11 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "live-match-collector"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
+ "deadlock-core",
+ "deadlock-data",
+ "deadlock-reader",
  "httpdate",
  "libc",
  "reqwest",
@@ -1135,6 +1175,15 @@ name = "windows-sys"
 version = "0.52.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
+dependencies = [
+ "windows-targets 0.52.6",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.59.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
 dependencies = [
  "windows-targets 0.52.6",
 ]

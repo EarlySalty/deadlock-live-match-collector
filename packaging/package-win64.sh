@@ -91,7 +91,10 @@ while IFS=$'\t' read -r package manifest; do
     echo "Missing third-party notices for $package"
     exit 1
   fi
-done < <(jq -r '.packages[] | select(.source != null) | [(.name + "-" + .version), .manifest_path] | @tsv' "$stage/metadata.json")
+done < <(jq -r '.workspace_members as $members | .packages[]
+  | select(.source != null or (.name != "live-match-collector" and (.id as $id | $members | index($id))))
+  | [(.name + "-" + .version), .manifest_path] | @tsv' "$stage/metadata.json")
+cp crates/VENDORED.md "$tree/Lizenzen/deadlock-rs-VENDORED.md"
 cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$tree/Lizenzen/Rust.html"
 cp /usr/share/doc/mingw-w64-common/copyright "$tree/Lizenzen/MinGW-w64.txt"
 find "$tree" -type d -exec chmod 755 {} +
