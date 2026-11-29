@@ -12,8 +12,6 @@ authors.workspace = true
 readme = "README.md"
 
 [package.metadata.docs.rs]
-# docs.rs builds Linux + default features, which would hide the Windows backend and every
-# optional module. Document the lot.
 all-features = true
 targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
 
@@ -25,7 +23,6 @@ serde_json.workspace = true
 [features]
 default = ["bundled"]
 
-# Gates the `include_str!` of assets/*.json - about 205 KB of the compiled binary.
 bundled = []
 serde = ["deadlock-core/serde"]
 

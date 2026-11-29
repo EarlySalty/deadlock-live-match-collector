@@ -15,6 +15,10 @@ BASE = "https://www.virustotal.com/api/v3"
 MAX_BYTES = 32_000_000
 MAX_AGE = 7 * 86400
 MIN_VERDICTS = 60
+REQUEST_TIMEOUT_SECONDS = 40
+RETRY_FLOOR_SECONDS = 60
+RETRY_CEILING_SECONDS = 120
+ANALYSIS_POLL_SECONDS = RETRY_FLOOR_SECONDS
 CATEGORIES = {"malicious", "suspicious", "undetected", "harmless",
               "timeout", "confirmed-timeout", "failure", "type-unsupported"}
 
@@ -32,19 +36,18 @@ def request(key, path, data=None, content_type=None):
     req = urllib.request.Request(BASE + path, data=data, headers=headers)
     for attempt in range(3):
         try:
-            with urllib.request.build_opener(NoRedirect()).open(req, timeout=40) as response:
+            with urllib.request.build_opener(NoRedirect()).open(req, timeout=REQUEST_TIMEOUT_SECONDS) as response:
                 raw = response.read(8_000_001)
                 if len(raw) > 8_000_000:
                     raise GateError("response too large")
                 return json.loads(raw)["data"]
         except urllib.error.HTTPError as error:
-            # Never retry a submission of uncertain outcome. Respect quota; no retry storm.
             if data is not None or error.code not in (429, 500, 502, 503, 504) or attempt == 2:
                 raise
-            retry = error.headers.get("Retry-After", "60") if error.headers else "60"
-            if not retry.isdecimal() or int(retry) > 120:
+            retry = error.headers.get("Retry-After", str(RETRY_FLOOR_SECONDS)) if error.headers else str(RETRY_FLOOR_SECONDS)
+            if not retry.isdecimal() or int(retry) > RETRY_CEILING_SECONDS:
                 raise
-            time.sleep(max(60, int(retry)))
+            time.sleep(max(RETRY_FLOOR_SECONDS, int(retry)))
 
 def safe_label(value):
     if not isinstance(value, str) or not 1 <= len(value) <= 200 or not value.isprintable():
@@ -80,7 +83,6 @@ def validate(file, sha, now):
         engines.append({"engine": name, "category": category, "result": result})
     if any(counts[k] != stats[k] for k in CATEGORIES):
         raise GateError("engine counts inconsistent")
-    # Preserve valid detections even if old or coverage is inadequate.
     status = "passed"
     if counts["malicious"] or counts["suspicious"]:
         status = "detections"
@@ -106,7 +108,7 @@ def scan(key, blob, sha, allow_upload=False):
         if not re.fullmatch(r"[A-Za-z0-9_=-]{1,256}", analysis_id):
             raise GateError("invalid analysis ID")
         for _ in range(8):
-            time.sleep(60)
+            time.sleep(ANALYSIS_POLL_SECONDS)
             result = request(key, "/analyses/" + analysis_id)
             status = result["attributes"]["status"]
             if result.get("id") != analysis_id:
@@ -137,7 +139,6 @@ def main(directory, verify=False):
         report = json.loads((directory / "virustotal-report.json").read_text())
         if report["sha256"] != sha or report["exit_code"] != 0 or report["status"] != "passed":
             return 1
-        # Revalidate the retained engine data rather than trusting a pass label.
         results = {e["engine"]: {"category": e["category"], "result": e["result"]} for e in report["engines"]}
         if len(results) != len(report["engines"]):
             return 1

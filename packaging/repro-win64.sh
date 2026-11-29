@@ -17,8 +17,6 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export CARGO_INCREMENTAL=0 RUSTC_WRAPPER="" RUSTC_WORKSPACE_WRAPPER=""
 target=x86_64-pc-windows-gnu
-# Both target directories must be absent before their respective build, and
-# each packaged EXE must match its independently generated target output.
 test ! -e "$work/first"
 test ! -e "$work/first-build"
 archive=$(CARGO_TARGET_DIR="$work/first" CARGO_BUILD_BUILD_DIR="$work/first-build" bash packaging/package-win64.sh)
@@ -33,8 +31,6 @@ archive=$(CARGO_TARGET_DIR="$work/second" CARGO_BUILD_BUILD_DIR="$work/second-bu
 test -d "$work/second-build"
 test -s "$work/second/$target/release/live-match-collector.exe"
 cmp "$work/second/$target/release/live-match-collector.exe" dist/live-match-collector.exe
-# Expose the second package even if comparison fails so the independent local scan
-# can still run; the build step itself remains failed.
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   printf 'archive=%s\n' "$archive" >> "$GITHUB_OUTPUT"
 fi

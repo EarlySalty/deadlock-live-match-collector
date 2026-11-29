@@ -35,6 +35,4 @@ case "${RELEASE_MODE:-stable}" in
 esac
 gh release create "$RELEASE_TAG" --draft --verify-tag "${release_flags[@]}" --title "$RELEASE_TAG" \
   --notes-file "$notes" dist/live-match-collector.exe
-# Verify the uploaded draft, including all remote asset digests. The protected
-# publisher repeats this check immediately before publishing by this release ID.
 python3 packaging/verify_draft.py "$archive"

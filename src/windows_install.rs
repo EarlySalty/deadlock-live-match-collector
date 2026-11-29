@@ -30,6 +30,17 @@ const FILE_NAME: &str = "live-match-collector.exe";
 const PRODUCT: &str = "DeadlockLiveMatchCollector";
 const REPARSE: u32 = FILE_ATTRIBUTE_REPARSE_POINT;
 type Result<T> = std::result::Result<T, &'static str>;
+/// How long an install or update waits for a running collector to hand over.
+const HANDOVER_BUDGET: Duration = Duration::from_secs(30);
+/// Time kept back from one exit wait so the handover loop can still observe the released
+/// instance guard before [`HANDOVER_BUDGET`] runs out.
+const HANDOVER_SETTLE: Duration = Duration::from_secs(5);
+/// Pause between two checks of the instance guard during a handover.
+const HANDOVER_POLL: Duration = Duration::from_millis(100);
+
+fn wait_millis(wait: Duration) -> u32 {
+    u32::try_from(wait.as_millis()).unwrap_or(u32::MAX)
+}
 
 struct Handle(HANDLE);
 impl Drop for Handle {
@@ -53,7 +64,7 @@ impl InstallGate {
                 return Err("Update-Sperre konnte nicht erstellt werden.");
             }
             let handle = Handle(handle);
-            match WaitForSingleObject(handle.0, 30_000) {
+            match WaitForSingleObject(handle.0, wait_millis(HANDOVER_BUDGET)) {
                 WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Self(handle)),
                 _ => Err("Ein anderer Collector-Start oder ein Update läuft bereits."),
             }
@@ -252,10 +263,11 @@ fn stop_old(id: &str, exit_id: usize) -> Result<Option<PathBuf>> {
                 if PostMessageW(hwnd, WM_COMMAND, exit_id, 0) == 0 {
                     return Err("Der laufende Collector konnte nicht beendet werden.");
                 }
-                let remaining = Duration::from_secs(30)
-                    .saturating_sub(start.elapsed())
-                    .as_millis()
-                    .min(25_000) as u32;
+                let remaining = wait_millis(
+                    HANDOVER_BUDGET
+                        .saturating_sub(start.elapsed())
+                        .min(HANDOVER_BUDGET.saturating_sub(HANDOVER_SETTLE)),
+                );
                 if WaitForSingleObject(process.0, remaining) != WAIT_OBJECT_0 {
                     return Err(
                         "Der alte Collector reagiert nicht. Er wurde nicht gewaltsam beendet.",
@@ -264,10 +276,10 @@ fn stop_old(id: &str, exit_id: usize) -> Result<Option<PathBuf>> {
                 previous = Some(path);
             }
         }
-        if start.elapsed() >= Duration::from_secs(30) {
+        if start.elapsed() >= HANDOVER_BUDGET {
             return Err("Der alte Collector ist noch beschäftigt.");
         }
-        thread::sleep(Duration::from_millis(100));
+        thread::sleep(HANDOVER_POLL);
     }
 }
 

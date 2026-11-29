@@ -6,6 +6,8 @@ import sys
 
 ENDPOINT = "https://deutsche-deadlock-community.de/twitch/api/v3/live-match"
 MAX_BODY_BYTES = 32768
+PREFLIGHT_TIMEOUT_SECONDS = 10
+CONNECT_TIMEOUT_SECONDS = PREFLIGHT_TIMEOUT_SECONDS / 2
 PREFLIGHT_PAYLOAD = {
     "schema_version": 3,
     "writer_id": "123e4567-e89b-42d3-a456-426614174000",
@@ -23,16 +25,17 @@ def encode_preflight_payload():
     return body
 
 
-def preflight(url=ENDPOINT, timeout=10):
+def preflight(url=ENDPOINT, timeout=PREFLIGHT_TIMEOUT_SECONDS):
+    connect_timeout = min(CONNECT_TIMEOUT_SECONDS, timeout)
     protocol = "=https" if url == ENDPOINT else "=http,https"
     result = subprocess.run(
         ["curl", "--disable", "--silent", "--show-error", "--proto", protocol,
-         "--connect-timeout", str(min(5, timeout)), "--max-time", str(timeout),
+         "--connect-timeout", str(connect_timeout), "--max-time", str(timeout),
          "--output", os.devnull, "--write-out", "%{http_code}", "--request", "POST",
          "--header", "Content-Type: application/json",
          "--data-binary", "@-", url],
         input=encode_preflight_payload().decode("utf-8"), encoding="utf-8",
-        capture_output=True, text=True, timeout=timeout + 5,
+        capture_output=True, text=True, timeout=timeout + connect_timeout,
     )
     if result.returncode != 0:
         raise ValueError(f"API preflight transport failed (curl {result.returncode})")

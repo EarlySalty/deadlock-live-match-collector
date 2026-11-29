@@ -54,8 +54,6 @@ def main():
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) or mode not in ("stable", "prerelease"):
         raise ValueError("Invalid release coordinates")
     expected = expected_assets(archive)
-    # Drafts require an authorized token. Enumerate and fail if the matching tag
-    # is absent or ambiguous; never use a public tag lookup as draft identity.
     releases = json.loads(subprocess.check_output(
         ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"], text=True))
     matches = [r for page in releases for r in page if r.get("tag_name") == tag]

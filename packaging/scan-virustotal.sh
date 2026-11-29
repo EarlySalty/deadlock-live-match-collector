@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Shared fail-closed exact-EXE gate for authorized release builds.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 test "$#" -le 1

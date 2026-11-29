@@ -39,7 +39,7 @@ jobs:
       RELEASE_AUTO_PREVIEW: ${{ vars.RELEASE_AUTO_PREVIEW }}
       CLAMAV_IMAGE: ${{ vars.RELEASE_CLAMAV_IMAGE }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -63,7 +63,6 @@ jobs:
           python3 packaging/release_checks.py main
           python3 packaging/release_checks.py ci
           [[ "$CLAMAV_IMAGE" =~ ^clamav/clamav@sha256:[0-9a-f]{64}$ ]]
-          # Never replace an existing release, even after a new push.
           releases=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")
           count=$(jq -er --arg tag "$RELEASE_TAG" '[.[][] | select(.tag_name == $tag)] | length' <<< "$releases")
           if [[ "$count" != 0 ]]; then
@@ -113,7 +112,7 @@ jobs:
       - name: Retain text-only security evidence
         id: evidence
         if: always() && steps.scope.outputs.build == 'true'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: security-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 90
@@ -134,7 +133,7 @@ jobs:
             dist/pe-evidence.txt
       - name: Attest exact verified ZIP, EXE and SBOM
         if: steps.scope.outputs.build == 'true'
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         with:
           subject-path: |
             dist/live-match-collector-${{ steps.version.outputs.version }}-win64.zip

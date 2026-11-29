@@ -63,3 +63,28 @@ to a newer upstream revision, copy the crates again from the chosen upstream rev
 repeat the removals above, update the revision here and regenerate
 `packaging/third-party-notices.zip` with `python3 packaging/release_assets.py
 write-notices <package zip>`.
+
+## Configuration notes
+
+The TOML files carry no comments; their reasons live here.
+
+- `clippy.toml` lists product and vendor names that `doc_markdown` would mistake for code
+  items. They are names, not linkable items, so they stay unquoted. Its `msrv` is kept in
+  step with `workspace.package.rust-version`, so `incompatible_msrv` catches a too-new API
+  at edit time.
+- `rustfmt.toml` pins `newline_style = "Unix"` because the default infers the ending per
+  file and lets CRLF and LF coexist. The std, external, crate import grouping is
+  convention only: `group_imports` and `imports_granularity` are nightly-only.
+- Each crate's `[package.metadata.docs.rs]` sets `all-features` and several targets
+  because docs.rs builds Linux with default features, which would hide the Windows-only
+  items and the optional modules.
+- `deadlock-data`'s `bundled` feature gates the `include_str!` of `assets/*.json`, about
+  205 KB of the compiled binary.
+- `deadlock-memory` depends on itself with `mock` as a dev-dependency because
+  `#[cfg(test)]` covers unit tests but not `tests/`, which link the library as an ordinary
+  dependency. Its `serde` feature derives `Serialize` on `Module` and `Region`; `mock`
+  enables `mock::MockMemory`, a fake address space for tests, and is off by default so it
+  never ships in release builds.
+- `deadlock-reader` takes `serde_json` as an unconditional dev-dependency because
+  dev-dependencies cannot be feature-gated, and enables `deadlock-memory/mock` there
+  because that is the only way to turn the mock on for its tests without shipping it.

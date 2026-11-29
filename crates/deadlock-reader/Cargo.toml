@@ -12,8 +12,6 @@ authors.workspace = true
 readme = "README.md"
 
 [package.metadata.docs.rs]
-# docs.rs builds Linux + default features, which would hide the Windows-only items and every
-# optional module. Document the lot.
 all-features = true
 targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
 
@@ -23,11 +21,7 @@ deadlock-memory.workspace = true
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
-# Unconditional because dev-dependencies cannot be feature-gated; the tests that need it
-# are `#[cfg(feature = "serde")]`.
 serde_json.workspace = true
-# `crate::mock` is gated behind `deadlock-memory`'s `mock` feature, and dev-dependencies of
-# this crate are the only way to turn it on for the tests without shipping it.
 deadlock-memory = { workspace = true, features = ["mock"] }
 
 [features]
