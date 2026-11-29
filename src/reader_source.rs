@@ -21,6 +21,7 @@ pub struct ReaderSource {
     supervisor: ReaderSupervisor,
     heroes: HeroCatalog,
     detached: SourceError,
+    clock: Option<MatchClock>,
 }
 
 impl ReaderSource {
@@ -33,6 +34,7 @@ impl ReaderSource {
             supervisor: ReaderSupervisor::new(DEFAULT_RETRY_INTERVAL),
             heroes,
             detached: SourceError::NotRunning,
+            clock: None,
         })
     }
 
@@ -58,6 +60,7 @@ impl ReaderSource {
 
 impl GameSource for ReaderSource {
     fn poll(&mut self) -> Result<Option<GameSnapshot>, SourceError> {
+        self.clock = None;
         let reader = match self.supervisor.acquire() {
             Attached::Fresh(reader) | Attached::Held(reader) => reader,
             Attached::Absent => {
@@ -74,15 +77,22 @@ impl GameSource for ReaderSource {
             return Err(self.reject_reader());
         }
         match reader.live_snapshot() {
-            Ok(sample) => match map(sample.as_ref(), &self.heroes) {
-                Err(SourceError::Incompatible) => Err(self.reject_reader()),
-                mapped => {
-                    self.supervisor.succeeded();
-                    mapped
+            Ok(sample) => {
+                self.clock = sample.as_ref().map(|s| s.clock);
+                match map(sample.as_ref(), &self.heroes) {
+                    Err(SourceError::Incompatible) => Err(self.reject_reader()),
+                    mapped => {
+                        self.supervisor.succeeded();
+                        mapped
+                    }
                 }
-            },
+            }
             Err(_) => Err(self.read_failed()),
         }
+    }
+    fn diagnostic_context(&self) -> Option<(String, String)> {
+        let clock = self.clock.as_ref()?;
+        Some(clock_diagnostic(clock))
     }
 }
 
@@ -175,6 +185,30 @@ fn side(team: Option<deadlock_reader::Team>, local: Option<deadlock_reader::Team
     } else {
         Team::Unknown
     })
+}
+
+fn clock_diagnostic(clock: &MatchClock) -> (String, String) {
+    let finite = |value: Option<f32>| match value {
+        None => "empty",
+        Some(v) if v.is_finite() => "present",
+        Some(_) => "out_of_range",
+    };
+    let paused = if clock.total_paused_ticks.is_some() {
+        "present"
+    } else {
+        "empty"
+    };
+    let rate = if clock.tick_rate.is_finite() && clock.tick_rate > 0.0 {
+        "present"
+    } else {
+        "out_of_range"
+    };
+    let state = format!("reader_source.playing_seconds: m_flSimulationTime={} m_flGameStartTime={} m_nTotalPausedTicks={} tick_rate={}", finite(clock.now), finite(clock.game_start_time), paused, rate);
+    let detail = format!(
+        "now={:?} game_start_time={:?} total_paused_ticks={:?} tick_rate={}",
+        clock.now, clock.game_start_time, clock.total_paused_ticks, clock.tick_rate
+    );
+    (state, detail)
 }
 
 fn playing_seconds(clock: &MatchClock) -> Option<f32> {
@@ -542,6 +576,19 @@ pub(crate) mod tests {
             shown = announcer.observe(crate::source_status(error));
         }
         assert_eq!(*announcer.shown(), crate::Status::ReadFailed);
+    }
+
+    #[test]
+    fn clock_diagnostic_names_the_missing_source_field_without_estimation() {
+        let mut s = live(3);
+        s.clock.total_paused_ticks = None;
+        let (state, detail) = clock_diagnostic(&s.clock);
+        assert!(state.contains("m_nTotalPausedTicks=empty"));
+        assert!(detail.contains("total_paused_ticks=None"));
+        assert_eq!(mapped(&s).playing_seconds, None);
+        s.clock.tick_rate = 0.0;
+        let (state, _) = clock_diagnostic(&s.clock);
+        assert!(state.contains("tick_rate=out_of_range"));
     }
 
     #[test]

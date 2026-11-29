@@ -27,7 +27,7 @@ use windows_sys::Win32::{
 };
 
 const FILE_NAME: &str = "live-match-collector.exe";
-const PRODUCT: &str = "DeadlockLiveMatchCollector";
+const PRODUCT: &str = crate::APP_FOLDER;
 const REPARSE: u32 = FILE_ATTRIBUTE_REPARSE_POINT;
 type Result<T> = std::result::Result<T, &'static str>;
 /// How long an install or update waits for a running collector to hand over.

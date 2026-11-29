@@ -335,7 +335,9 @@ fn local_loadout(local: &PlayerSample) -> OwnLoadout {
 
 pub fn collect(s: &GameSnapshot, local: &PlayerSample) -> Option<MatchDetails> {
     let local_team = local.team.filter(|team| *team == Team::Own)?;
-    if !bounded_snapshot(s) || !std::ptr::eq(local_player(s)?, local) || !complete_roster(s, local)
+    if !bounded_snapshot(s)
+        || !std::ptr::eq(local_player(s).ok()?, local)
+        || complete_roster(s, local).is_err()
     {
         return None;
     }
@@ -438,20 +440,135 @@ fn bounded_snapshot(s: &GameSnapshot) -> bool {
             .is_none_or(|name| name.len() <= limits::HERO_NAME_BYTES + 16)
 }
 
-fn local_player(s: &GameSnapshot) -> Option<&PlayerSample> {
-    let mut locals = s.players.iter().filter(|row| row.is_local == Some(true));
-    let player = locals.next()?;
-    (locals.next().is_none() && player.team == Some(Team::Own) && !player.is_spectator)
-        .then_some(player)
+#[derive(Debug, Clone)]
+pub(crate) struct Diagnostic {
+    pub(crate) check: &'static str,
+    pub(crate) message: &'static str,
+    pub(crate) explanation: Box<str>,
+    pub(crate) detail: String,
+    pub(crate) state: String,
+    pub(crate) context: Box<str>,
 }
 
-fn complete_roster(s: &GameSnapshot, player: &PlayerSample) -> bool {
-    let Some(team) = player.team else {
-        return false;
+impl PartialEq for Diagnostic {
+    fn eq(&self, other: &Self) -> bool {
+        self.check == other.check
+            && self.message == other.message
+            && (self.check == "clock_seconds.range" || self.detail == other.detail)
+    }
+}
+
+impl Diagnostic {
+    pub(crate) fn new(
+        check: &'static str,
+        message: &'static str,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self {
+            check,
+            message,
+            explanation: "".into(),
+            detail: detail.into(),
+            state: String::new(),
+            context: "".into(),
+        }
+    }
+    fn explain(mut self, explanation: String) -> Self {
+        self.explanation = format!("{explanation} ").into_boxed_str();
+        self
+    }
+}
+
+pub(crate) fn snapshot_diagnostic(s: &GameSnapshot) -> (String, String) {
+    let token = match s.match_token {
+        None => "empty",
+        Some(0) => "zero",
+        Some(_) => "present",
     };
-    let Some(opponent) = team.opponent() else {
-        return false;
+    let expected = match s.expected_player_count {
+        None => "empty",
+        Some(n) if (1..=limits::SCOREBOARD_ROWS as u32).contains(&n) => "present",
+        Some(_) => "out_of_range",
     };
+    let hero = match s.local_hero_name.as_deref() {
+        None => "empty",
+        Some(name) if limits::hero_name(name).is_some() => "present",
+        Some(_) => "invalid",
+    };
+    let clock = match s.playing_seconds {
+        None => "empty",
+        value if limits::clock_seconds(value).is_some() => "present",
+        _ => "out_of_range",
+    };
+    let mut state = format!("match_token={token} eligibility={:?} players={} expected_count={expected}:{:?} hero_name={hero} playing_seconds={clock}", s.eligibility, s.players.len(), s.expected_player_count);
+    use std::fmt::Write as _;
+    for (index, row) in s.players.iter().take(limits::SCOREBOARD_ROWS).enumerate() {
+        let slot = match row.slot {
+            None => "empty",
+            Some(n) if limits::SLOTS.contains(&n) => "present",
+            Some(_) => "out_of_range",
+        };
+        let hero_id = match row.hero_id {
+            None => "empty",
+            Some(0) => "zero",
+            Some(_) => "present",
+        };
+        let _ = write!(
+            state,
+            " row[{index}]:team={:?},local={:?},spectator={},slot={slot}:{:?},hero_id={hero_id}",
+            row.team, row.is_local, row.is_spectator, row.slot
+        );
+    }
+    let detail = format!(
+        "playing_seconds={:?} hero_name_bytes={:?}",
+        s.playing_seconds,
+        s.local_hero_name.as_ref().map(String::len)
+    );
+    (state, detail)
+}
+
+fn local_player(s: &GameSnapshot) -> Result<&PlayerSample, Diagnostic> {
+    let count = s
+        .players
+        .iter()
+        .filter(|row| row.is_local == Some(true))
+        .count();
+    let player = s
+        .players
+        .iter()
+        .find(|row| row.is_local == Some(true))
+        .ok_or_else(|| Diagnostic::new("local_player.none", "Eigener Spieler fehlt", "count=0"))?;
+    if count != 1 {
+        return Err(Diagnostic::new(
+            "local_player.multiple",
+            "Mehrere eigene Spieler erkannt",
+            format!("count={count}"),
+        ));
+    }
+    if player.is_spectator {
+        return Err(Diagnostic::new(
+            "local_player.spectator",
+            "Zuschauermodus erkannt",
+            "count=1",
+        ));
+    }
+    if player.team != Some(Team::Own) {
+        return Err(Diagnostic::new(
+            "local_player.team",
+            "Eigenes Team fehlt",
+            format!("team={:?}", player.team),
+        ));
+    }
+    Ok(player)
+}
+
+fn complete_roster(s: &GameSnapshot, player: &PlayerSample) -> Result<(), Diagnostic> {
+    let team = player
+        .team
+        .ok_or_else(|| Diagnostic::new("team", "Eigenes Team fehlt", "empty"))?;
+    let opponent = team
+        .opponent()
+        .ok_or_else(|| Diagnostic::new("opponent", "Gegnerteam fehlt", "empty"))?;
     let mut slots = [[false; limits::SCOREBOARD_ROWS]; 2];
     let mut count = 0;
     let mut own = false;
@@ -462,20 +579,64 @@ fn complete_roster(s: &GameSnapshot, player: &PlayerSample) -> bool {
             let side = usize::from(row.team != Some(team));
             let seen = &mut slots[side][slot as usize - 1];
             if *seen {
-                return false;
+                return Err(Diagnostic::new(
+                    "complete_roster.duplicate_slot",
+                    "Spielerplatz doppelt",
+                    format!("side={:?} slot={slot}", row.team),
+                )
+                .explain(format!(
+                    "Platz {slot} {} ist doppelt belegt.",
+                    if row.team == Some(team) {
+                        "im eigenen Team"
+                    } else {
+                        "im Gegnerteam"
+                    }
+                )));
             }
             *seen = true;
         }
         match row.team {
             Some(side) if side == team => own = true,
             Some(side) if side == opponent => enemy = true,
-            _ => return false,
+            _ => {
+                return Err(Diagnostic::new(
+                    "complete_roster.team",
+                    "Spielerteam fehlt",
+                    format!("team={:?} slot={:?}", row.team, row.slot),
+                )
+                .explain(row.slot.map_or_else(
+                    || "Ein Spieler hat kein gültiges Team.".to_owned(),
+                    |slot| format!("Spielerplatz {slot} hat kein gültiges Team."),
+                )))
+            }
         }
     }
-    (1..=limits::SCOREBOARD_ROWS as u32).contains(&count)
-        && s.expected_player_count == Some(count)
-        && own
-        && enemy
+    if !(1..=limits::SCOREBOARD_ROWS as u32).contains(&count)
+        || s.expected_player_count != Some(count)
+    {
+        return Err(Diagnostic::new(
+            "complete_roster.count",
+            "Spielerliste unvollständig",
+            format!("count={count} expected={:?}", s.expected_player_count),
+        )
+        .explain(s.expected_player_count.map_or_else(
+            || format!("Erkannt: {count} Spieler; erwartete Anzahl fehlt."),
+            |expected| format!("Erkannt: {count}, erwartet: {expected} Spieler."),
+        )));
+    }
+    if !own || !enemy {
+        return Err(Diagnostic::new(
+            "complete_roster.side",
+            "Teamaufstellung fehlt",
+            format!("own={own} enemy={enemy} count={count}"),
+        )
+        .explain(if !own {
+            "Die Aufstellung des eigenen Teams fehlt.".to_owned()
+        } else {
+            "Die Aufstellung des Gegnerteams fehlt.".to_owned()
+        }));
+    }
+    Ok(())
 }
 
 fn midboss(s: &GameSnapshot) -> Option<MidbossTelemetry> {
@@ -499,34 +660,112 @@ fn production_provenance(provenance: Provenance) -> bool {
 }
 
 pub fn observation(s: &GameSnapshot) -> Option<Observation> {
+    diagnosed_observation(s).ok()
+}
+
+pub(crate) fn match_token_diagnostic(s: &GameSnapshot) -> Diagnostic {
+    Diagnostic::new(
+        "match_token",
+        "Match-Kennung fehlt",
+        if s.match_token.is_none() {
+            "empty"
+        } else {
+            "zero"
+        },
+    )
+}
+
+pub(crate) fn diagnosed_observation(s: &GameSnapshot) -> Result<Observation, Diagnostic> {
     if !production_provenance(s.provenance)
         && !(cfg!(test) && s.provenance == Provenance::Synthetic)
     {
-        return None;
+        return Err(Diagnostic::new(
+            "provenance",
+            "Spieldaten nicht vertrauenswürdig",
+            "invalid",
+        ));
     }
-    if s.context != MatchContext::LivePlaying
-        || s.eligibility != Eligibility::Eligible
-        || !s.match_token.is_some_and(|token| token > 0)
-    {
-        return None;
+    if s.context != MatchContext::LivePlaying {
+        return Err(Diagnostic::new(
+            "context",
+            "Kein laufendes Match",
+            "invalid",
+        ));
+    }
+    if s.eligibility != Eligibility::Eligible {
+        return Err(Diagnostic::new(
+            "eligibility",
+            "Statistikfreigabe fehlt",
+            "unknown or excluded",
+        ));
+    }
+    if !s.match_token.is_some_and(|token| token > 0) {
+        return Err(match_token_diagnostic(s));
     }
     if !bounded_snapshot(s) {
-        return None;
+        return Err(Diagnostic::new(
+            "bounded_snapshot",
+            "Spieldaten außerhalb der Grenzen",
+            format!(
+                "players={} hero_name_bytes={:?}",
+                s.players.len(),
+                s.local_hero_name.as_ref().map(String::len)
+            ),
+        ));
     }
     let player = local_player(s)?;
-    if !complete_roster(s, player) {
-        return None;
-    }
-    player.hero_id.filter(|id| *id > 0)?;
-    let hero = limits::hero_name(s.local_hero_name.as_deref()?)?.to_owned();
-    let team = player.team?;
-    let opponent = team.opponent()?;
+    complete_roster(s, player)?;
+    player.hero_id.filter(|id| *id > 0).ok_or_else(|| {
+        Diagnostic::new(
+            "hero_id",
+            "Held fehlt",
+            if player.hero_id.is_none() {
+                "empty"
+            } else {
+                "zero"
+            },
+        )
+    })?;
+    let name = s
+        .local_hero_name
+        .as_deref()
+        .ok_or_else(|| Diagnostic::new("local_hero_name.missing", "Heldenname fehlt", "empty"))?;
+    let hero = limits::hero_name(name)
+        .ok_or_else(|| {
+            Diagnostic::new(
+                "local_hero_name.invalid",
+                "Heldenname ungültig",
+                format!("invalid bytes={}", name.len()),
+            )
+        })?
+        .to_owned();
+    let team = player
+        .team
+        .ok_or_else(|| Diagnostic::new("team", "Eigenes Team fehlt", "empty"))?;
+    let opponent = team
+        .opponent()
+        .ok_or_else(|| Diagnostic::new("opponent", "Gegnerteam fehlt", "empty"))?;
+    let game_seconds = limits::clock_seconds(s.playing_seconds).ok_or_else(|| {
+        Diagnostic::new(
+            if s.playing_seconds.is_none() {
+                "clock_seconds.missing"
+            } else {
+                "clock_seconds.range"
+            },
+            if s.playing_seconds.is_none() {
+                "Spielzeit fehlt"
+            } else {
+                "Spielzeit ungültig"
+            },
+            format!("playing_seconds={:?}", s.playing_seconds),
+        )
+    })?;
     let game_mode = match s.game_mode {
         Some(GameMode::Normal) => Some("normal"),
         Some(GameMode::StreetBrawl) => Some("street_brawl"),
         _ => None,
     };
-    Some(Observation {
+    Ok(Observation {
         hero,
         kills: limits::within(player.kills, limits::SUMMARY_SCORE),
         deaths: limits::within(player.deaths, limits::SUMMARY_SCORE),
@@ -535,7 +774,7 @@ pub fn observation(s: &GameSnapshot) -> Option<Observation> {
         enemy_souls: sum_side(s, opponent, |r| r.souls, limits::SOULS),
         game_mode,
         details: game_mode.and_then(|_| collect(s, player)),
-        game_seconds: limits::clock_seconds(s.playing_seconds)?,
+        game_seconds,
         paused: s.paused,
         midboss: midboss(s),
     })

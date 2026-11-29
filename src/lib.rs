@@ -1,5 +1,7 @@
 #[cfg(any(windows, test))]
 mod desktop_runtime;
+#[cfg(any(windows, test))]
+mod diagnostic_log;
 pub mod game_model;
 pub mod game_source;
 #[cfg(test)]
@@ -47,6 +49,8 @@ const ENDPOINT: &str = "https://localhost:8443/twitch/api/v3/live-match";
 const PERIOD: Duration = Duration::from_secs(3);
 const REQUEST_TIMEOUT: Duration = PERIOD;
 const MAX_RETRY: Duration = Duration::from_secs(60);
+#[cfg(all(windows, any(not(test), not(feature = "internal-test"))))]
+const APP_FOLDER: &str = "DeadlockLiveMatchCollector";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const USER_AGENT: &str = concat!("live-match-collector/", env!("CARGO_PKG_VERSION"));
 const KEY_REJECTED: &str = "Verbindungsschlüssel abgelehnt. Erstelle im Overlay-Baukasten einen neuen Schlüssel und starte das Programm neu.";
@@ -111,7 +115,11 @@ impl Writer {
             return Err(Status::EpochExpired);
         }
         if self.current.is_none() {
-            return Err(Status::Unreadable);
+            return Err(Status::Unreadable(telemetry::Diagnostic::new(
+                "writer.current",
+                "Match-Kennung fehlt",
+                "empty",
+            )));
         }
         self.sequence = next_counter(self.sequence)?;
         Ok(Payload::new(
@@ -139,8 +147,8 @@ enum Status {
     ReadFailed,
     Outdated,
     Excluded,
-    Unreadable,
-    UnknownHero,
+    Unreadable(telemetry::Diagnostic),
+    UnknownHero(telemetry::Diagnostic),
     EpochExpired,
     OldMatch,
     CounterExhausted,
@@ -182,8 +190,8 @@ impl Status {
             Status::ReadFailed => "Deadlock läuft, aber die Spieldaten lassen sich gerade nicht lesen. Es wird weiter versucht. Bleibt das so, prüfe, ob es eine neuere Version des Collectors gibt.".to_owned(),
             Status::Outdated => "Deadlock hat sich seit dieser Programmversion verändert. Es wird nichts übertragen. Prüfe, ob es eine neuere Version des Collectors gibt.".to_owned(),
             Status::Excluded => "Für dieses Match lädt Deadlock selbst keine Statistiken hoch. Der Collector sendet deshalb nichts.".to_owned(),
-            Status::Unreadable => "Match erkannt, aber die Spieldaten sind nicht vollständig lesbar. Solange wird nichts übertragen.".to_owned(),
-            Status::UnknownHero => "Dein Held ist neuer als diese Collector-Version. Für dieses Match wird nichts übertragen. Prüfe, ob es eine neuere Version des Collectors gibt.".to_owned(),
+            Status::Unreadable(reason) => format!("Daten unvollständig: {}. {}Es wird nichts übertragen.", reason.message, reason.explanation),
+            Status::UnknownHero(_) => "Daten unvollständig: Heldenname fehlt. Der Held ist im Katalog dieser Collector-Version nicht verfügbar. Prüfe, ob es ein Update gibt. Es wird nichts übertragen.".to_owned(),
             Status::InvalidBody => "Die Live-Daten konnten nicht als JSON erstellt werden. Es wird nichts gesendet.".to_owned(),
             Status::BodyTooLarge => format!("Die Live-Daten überschreiten die zulässige Größe von {} Bytes. Es wird nichts gesendet.", limits::BODY_BYTES),
             Status::EpochExpired => "Die Übertragung dieses Matches ist abgelaufen. Der Collector wartet mit demselben Schlüssel auf das nächste Match.".to_owned(),
@@ -266,26 +274,26 @@ fn prepare(snapshot: Option<&GameSnapshot>, writer: &mut Writer) -> Result<Obser
     let id = s
         .match_token
         .filter(|id| *id > 0)
-        .ok_or(Status::Unreadable)?;
+        .ok_or_else(|| Status::Unreadable(telemetry::match_token_diagnostic(s)))?;
     writer.observe(id)?;
     match s.eligibility {
         Eligibility::Eligible => {}
         Eligibility::Excluded => return Err(Status::Excluded),
-        Eligibility::Unknown => return Err(Status::Unreadable),
+        Eligibility::Unknown => {
+            return Err(Status::Unreadable(telemetry::Diagnostic::new(
+                "eligibility",
+                "Statistikfreigabe fehlt",
+                "unknown",
+            )))
+        }
     }
-    if hero_unknown_to_catalog(s) {
-        return Err(Status::UnknownHero);
-    }
-    telemetry::observation(s).ok_or(Status::Unreadable)
-}
-
-/// The local player picked a hero, but the bundled catalog has no name for it: a hero
-/// newer than this collector, which only a collector update can name.
-fn hero_unknown_to_catalog(s: &GameSnapshot) -> bool {
-    s.local_hero_name.is_none()
-        && s.players
-            .iter()
-            .any(|p| p.is_local == Some(true) && p.hero_id.is_some_and(|id| id > 0))
+    telemetry::diagnosed_observation(s).map_err(|reason| {
+        if reason.check == "local_hero_name.missing" {
+            Status::UnknownHero(reason)
+        } else {
+            Status::Unreadable(reason)
+        }
+    })
 }
 
 fn source_status(error: SourceError) -> Status {
@@ -294,7 +302,11 @@ fn source_status(error: SourceError) -> Status {
         SourceError::AttachFailed => Status::AttachFailed,
         SourceError::ReadFailed => Status::ReadFailed,
         SourceError::Incompatible => Status::Outdated,
-        SourceError::InvalidSample => Status::Unreadable,
+        SourceError::InvalidSample => Status::Unreadable(telemetry::Diagnostic::new(
+            "source.invalid_sample",
+            "Spielwerte ungültig",
+            "invalid",
+        )),
     }
 }
 
@@ -303,7 +315,21 @@ fn read(
     writer: &mut Writer,
 ) -> Result<Observation, Status> {
     let sample = source.poll().map_err(source_status)?;
-    prepare(sample.as_ref(), writer)
+    prepare(sample.as_ref(), writer).map_err(|mut status| {
+        if let Status::Unreadable(reason) | Status::UnknownHero(reason) = &mut status {
+            if let Some(snapshot) = &sample {
+                let (state, detail) = telemetry::snapshot_diagnostic(snapshot);
+                reason.state = state;
+                reason.context = detail.into_boxed_str();
+            }
+            if let Some((state, detail)) = source.diagnostic_context() {
+                reason.state.push(' ');
+                reason.state.push_str(&state);
+                reason.context = format!("{} {}", reason.context, detail).into_boxed_str();
+            }
+        }
+        status
+    })
 }
 
 fn finish(code: i32) -> ! {
@@ -978,10 +1004,16 @@ mod tests {
         let mut writer = Writer::new();
         let mut s = snapshot();
         s.local_hero_name = None;
-        assert_eq!(prepare(Some(&s), &mut writer), Err(Status::UnknownHero));
+        assert!(matches!(
+            prepare(Some(&s), &mut writer),
+            Err(Status::UnknownHero(_))
+        ));
         assert_eq!(writer.sequence, 0);
         s.players.iter_mut().for_each(|p| p.hero_id = None);
-        assert_eq!(prepare(Some(&s), &mut writer), Err(Status::Unreadable));
+        assert!(matches!(
+            prepare(Some(&s), &mut writer),
+            Err(Status::Unreadable(_))
+        ));
         assert_eq!(writer.sequence, 0);
         let mut s = snapshot();
         for name in [
@@ -991,7 +1023,10 @@ mod tests {
             Some("ü".repeat(41)),
         ] {
             s.local_hero_name = name;
-            assert_eq!(prepare(Some(&s), &mut writer), Err(Status::Unreadable));
+            assert!(matches!(
+                prepare(Some(&s), &mut writer),
+                Err(Status::Unreadable(_))
+            ));
             assert_eq!(writer.sequence, 0);
         }
         s.local_hero_name = Some(" Infernus ".into());
@@ -1009,39 +1044,39 @@ mod tests {
         assert_eq!(observation(&s), Err(Status::Waiting));
         let mut s = snapshot();
         s.players[0].is_local = Some(false);
-        assert_eq!(observation(&s), Err(Status::Unreadable));
+        assert!(matches!(observation(&s), Err(Status::Unreadable(_))));
         let mut s = snapshot();
         s.players[1].is_local = Some(true);
-        assert_eq!(observation(&s), Err(Status::Unreadable));
+        assert!(matches!(observation(&s), Err(Status::Unreadable(_))));
         let mut s = snapshot();
         s.players[0].is_spectator = true;
-        assert_eq!(observation(&s), Err(Status::Unreadable));
+        assert!(matches!(observation(&s), Err(Status::Unreadable(_))));
         let mut s = snapshot();
         s.match_token = Some(0);
-        assert_eq!(observation(&s), Err(Status::Unreadable));
+        assert!(matches!(observation(&s), Err(Status::Unreadable(_))));
         let mut s = snapshot();
         for expected in [None, Some(0), Some(12), Some(u32::MAX)] {
             s.expected_player_count = expected;
-            assert_eq!(observation(&s), Err(Status::Unreadable));
+            assert!(matches!(observation(&s), Err(Status::Unreadable(_))));
         }
         for invalid in [None, Some(Team::Unknown), Some(Team::Own)] {
             let mut s = snapshot();
             s.players[1].team = invalid;
-            assert_eq!(observation(&s), Err(Status::Unreadable));
+            assert!(matches!(observation(&s), Err(Status::Unreadable(_))));
         }
         let mut s = snapshot();
         s.players[1].is_spectator = true;
-        assert_eq!(observation(&s), Err(Status::Unreadable));
+        assert!(matches!(observation(&s), Err(Status::Unreadable(_))));
         s.players[1].is_spectator = false;
         assert!(observation(&s).is_ok());
         for hero in [None, Some(0)] {
             s.players[0].hero_id = hero;
-            assert_eq!(observation(&s), Err(Status::Unreadable));
+            assert!(matches!(observation(&s), Err(Status::Unreadable(_))));
         }
         let mut s = snapshot();
         for now in [None, Some(f32::NAN), Some(f32::INFINITY), Some(86_401.0)] {
             s.playing_seconds = now;
-            assert_eq!(observation(&s), Err(Status::Unreadable));
+            assert!(matches!(observation(&s), Err(Status::Unreadable(_))));
         }
     }
 
@@ -1110,7 +1145,10 @@ mod tests {
         assert_eq!(next["writer_id"], first["writer_id"]);
         s.match_token = Some(456);
         s.players[0].hero_id = None;
-        assert_eq!(prepare(Some(&s), &mut writer), Err(Status::Unreadable));
+        assert!(matches!(
+            prepare(Some(&s), &mut writer),
+            Err(Status::Unreadable(_))
+        ));
         s.players[0].hero_id = Some(1);
         let new = packet(&s, &mut writer);
         assert_eq!(new["sequence"], 3);
@@ -1174,7 +1212,7 @@ mod tests {
         let mut s = snapshot();
         s.players
             .resize(limits::SCOREBOARD_ROWS + 1, PlayerSample::default());
-        assert_eq!(observation(&s), Err(Status::Unreadable));
+        assert!(matches!(observation(&s), Err(Status::Unreadable(_))));
         let mut s = snapshot();
         s.teams.resize(limits::TEAM_ROWS + 1, TeamSample::default());
         s.structures
@@ -1210,7 +1248,7 @@ mod tests {
             ..Default::default()
         });
         s.expected_player_count = Some(3);
-        assert_eq!(observation(&s), Err(Status::Unreadable));
+        assert!(matches!(observation(&s), Err(Status::Unreadable(_))));
     }
 
     #[test]
@@ -1620,7 +1658,10 @@ mod tests {
         assert_eq!(prepare(Some(&s), &mut writer), Err(Status::OldMatch));
         s.match_token = Some(789);
         s.players.clear();
-        assert_eq!(prepare(Some(&s), &mut writer), Err(Status::Unreadable));
+        assert!(matches!(
+            prepare(Some(&s), &mut writer),
+            Err(Status::Unreadable(_))
+        ));
         let mut s = snapshot();
         s.match_token = Some(456);
         assert_eq!(prepare(Some(&s), &mut writer), Err(Status::OldMatch));
@@ -1687,7 +1728,7 @@ mod tests {
             Status::ReadFailed,
             Status::Waiting,
             Status::Outdated,
-            Status::Unreadable,
+            source_status(SourceError::InvalidSample),
             Status::AttachFailed,
             Status::GameClosed,
         ] {
@@ -1699,14 +1740,58 @@ mod tests {
     }
 
     #[test]
+    fn diagnostics_name_first_failure_and_never_include_names_or_tokens() {
+        let mut s = snapshot();
+        s.match_token = None;
+        s.eligibility = Eligibility::Unknown;
+        s.playing_seconds = None;
+        let check = |s: &GameSnapshot| match prepare(Some(s), &mut Writer::new()) {
+            Err(Status::Unreadable(reason) | Status::UnknownHero(reason)) => reason.check,
+            result => panic!("unexpected result: {result:?}"),
+        };
+        assert_eq!(check(&s), "match_token");
+        s.match_token = Some(123456789012345);
+        assert_eq!(check(&s), "eligibility");
+        s.eligibility = Eligibility::Eligible;
+        s.expected_player_count = None;
+        assert_eq!(check(&s), "complete_roster.count");
+        s.expected_player_count = Some(2);
+        s.local_hero_name = Some("private-test-name".to_owned());
+        assert_eq!(check(&s), "clock_seconds.missing");
+        let mut source = SyntheticSource::new(vec![Ok(Some(s))]);
+        let Err(Status::Unreadable(reason)) = read(&mut source, &mut Writer::new()) else {
+            panic!("expected diagnostic");
+        };
+        let log = format!("{} {} {}", reason.detail, reason.state, reason.context);
+        assert!(log.contains("playing_seconds=empty"));
+        assert!(log.contains("expected_count=present:Some(2)"));
+        assert!(!log.contains("private-test-name"));
+        assert!(!log.contains("123456789012345"));
+    }
+
+    #[test]
+    fn duplicate_roster_slot_diagnostic_identifies_side_and_slot() {
+        let mut s = snapshot();
+        s.players[0].slot = Some(1);
+        s.players[1].slot = Some(1);
+        s.players[1].team = Some(Team::Own);
+        let Err(Status::Unreadable(reason)) = observation(&s) else {
+            panic!("expected diagnostic");
+        };
+        assert_eq!(reason.check, "complete_roster.duplicate_slot");
+        assert!(reason.detail.contains("side=Some(Own) slot=1"));
+        assert!(reason.explanation.contains("Platz 1 im eigenen Team"));
+    }
+
+    #[test]
     fn names_the_reason_when_nothing_is_sent() {
         assert_eq!(prepare(None, &mut Writer::new()), Err(Status::Waiting));
         let mut s = snapshot();
         s.players[0].hero_id = None;
-        assert_eq!(
+        assert!(matches!(
             prepare(Some(&s), &mut Writer::new()),
-            Err(Status::Unreadable)
-        );
+            Err(Status::Unreadable(_))
+        ));
         s.eligibility = Eligibility::Excluded;
         assert_eq!(prepare(Some(&s), &mut Writer::new()), Err(Status::Excluded));
         s.context = MatchContext::Other;
@@ -1807,7 +1892,10 @@ mod tests {
         let mut s = snapshot();
         s.eligibility = Eligibility::Unknown;
         let mut writer = Writer::new();
-        assert_eq!(prepare(Some(&s), &mut writer), Err(Status::Unreadable));
+        assert!(matches!(
+            prepare(Some(&s), &mut writer),
+            Err(Status::Unreadable(_))
+        ));
         assert_eq!(writer.epoch, 1);
         assert_eq!(writer.sequence, 0);
         s.eligibility = Eligibility::Eligible;
@@ -1825,7 +1913,10 @@ mod tests {
             SyntheticSource::new(vec![Ok(Some(snapshot())), Ok(Some(invalid)), Ok(None)]);
         let sample = read(&mut source, &mut writer).unwrap();
         writer.packet(sample).unwrap();
-        assert_eq!(read(&mut source, &mut writer), Err(Status::UnknownHero));
+        assert!(matches!(
+            read(&mut source, &mut writer),
+            Err(Status::UnknownHero(_))
+        ));
         assert_eq!(read(&mut source, &mut writer), Err(Status::Waiting));
         assert_eq!(writer.sequence, 1);
     }
