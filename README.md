@@ -17,62 +17,62 @@
 
 ## Download
 
-[**Browse all published releases, including pre-releases →**](https://github.com/EarlySalty/deadlock-live-match-collector/releases)
+**[Open the releases page →](https://github.com/EarlySalty/deadlock-live-match-collector/releases)**
 
-The version badge above shows the published version number and updates automatically, including pre-releases.
+Take the topmost release and download `live-match-collector.exe` from its assets. No GitHub account is needed. The version badge above always shows the newest published version, including pre-releases.
 
-### v0.3.0 desktop preview
+Every release page lists the SHA-256 of its EXE, a VirusTotal link for that exact file, the build and scan evidence and the command to verify its build provenance:
 
-| Windows x64 | Description |
-| --- | --- |
-| [**Download EXE**](https://github.com/EarlySalty/deadlock-live-match-collector/releases/download/v0.3.0/live-match-collector.exe) | Standalone desktop preview, per-user installation |
-| [Download ZIP](https://github.com/EarlySalty/deadlock-live-match-collector/releases/download/v0.3.0/live-match-collector-0.3.0-win64.zip) | Executable, setup guide and third-party notices |
-| [Release notes](https://github.com/EarlySalty/deadlock-live-match-collector/releases/tag/v0.3.0) | v0.3.0 preview, limitations and all verification files |
+```powershell
+Get-FileHash .\live-match-collector.exe -Algorithm SHA256
+gh attestation verify live-match-collector.exe --repo EarlySalty/deadlock-live-match-collector
+```
 
-> [!IMPORTANT]
-> **v0.3.0 is a desktop preview without live data.** It has no game data source and uploads nothing. Version 0.4.0 on `main` is the first build that reads live match data again; see the notice below before using it.
+Releases are built, scanned and published automatically by the [release workflow](https://github.com/EarlySalty/deadlock-live-match-collector/actions/workflows/release.yml) when a new version lands on `main`. A published version is never replaced.
 
-## How live data is read (0.4.0)
+## Try it with your Twitch dashboard
+
+1. Sign in at [deutsche-deadlock-community.de/twitch/live-collector](https://deutsche-deadlock-community.de/twitch/live-collector) with your Twitch account.
+2. Under **Verbindungsschlüssel**, click **Schlüssel erstellen** and copy the key. It is shown only once.
+3. Start the downloaded EXE. It installs itself for your Windows user, opens its status window and adds a tray icon. No administrator rights are needed.
+4. Paste the key and save it. The first status line should change to **Verbunden · Schlüssel bestätigt**.
+5. Start Deadlock and play a match. The second status line goes from **Wartet auf Deadlock** through **Mit Deadlock verbunden · kein Match** to **Live-Daten werden übertragen**, and the dashboard page shows the connection and the live values.
+
+Closing the window keeps the collector running in the tray; right-click the tray icon to exit. Autostart is off until you turn it on. The [German setup guide](packaging/Anleitung-Direkt.md) explains every status and button.
+
+> [!NOTE]
+> Live reading against the current game build is in its first real-match test. If a status stays on **Spiel nicht lesbar** or the dashboard shows no values during a match, please open an [issue](https://github.com/EarlySalty/deadlock-live-match-collector/issues) with the version and the exact status text.
+
+## How live data is read
 
 > [!WARNING]
-> From version 0.4.0 the collector reads live match data directly from the memory of the running Deadlock process. The open-source reader [deadlock-rs](https://github.com/deadlock-plus/deadlock-rs) (MIT OR Apache-2.0) is vendored into this repository as our own code under `crates/` and compiled into the EXE; nothing is downloaded at build or run time. See [crates/VENDORED.md](crates/VENDORED.md) for the exact upstream revision and what was removed.
+> The collector reads live match data directly from the memory of the running Deadlock process. The open-source reader [deadlock-rs](https://github.com/deadlock-plus/deadlock-rs) (MIT OR Apache-2.0) is vendored into this repository as our own code under `crates/` and compiled into the EXE; nothing is downloaded at build or run time. See [crates/VENDORED.md](crates/VENDORED.md) for the exact upstream revision and what was removed.
 
 - The game process is opened with query and read rights only (`PROCESS_QUERY_INFORMATION | PROCESS_VM_READ`). There is no write path, no code injection, no remote thread and no hook. The packaging check rejects an EXE that contains process write or injection API names.
 - The reader also sees values that are never uploaded, such as player names and Steam IDs. They stay in the collector's memory and are discarded when the sample is mapped.
 - Only the fields listed in [docs/contract](docs/contract/README.md) are uploaded: the local player's own values and values every player sees on the scoreboard. Hidden enemy information (health, items, farm and damage breakdowns of other players) is removed before the upload is built.
 - Missing values stay empty; the collector never estimates or invents a value. Matches that the game marks as excluded from statistics, or where that flag cannot be read, are not uploaded. When the game build changes in a way the reader does not know, the collector waits for an update instead of sending partial data.
 - Reading another process's memory may conflict with the game's terms of service or anti-cheat software. Check this yourself before use; you use the collector at your own risk.
-- Attaching to the current Deadlock build has not yet been verified in a real match.
 
 ## Features
 
-| Available in the desktop preview | In development |
-| --- | --- |
-| Native Windows interface and notification-area controls | Verified attach on the current game build |
-| Per-user installation without administrator rights | Live match telemetry acceptance in a real match |
-| Masked connection-key input and Windows Credential Manager storage | Production backend and Twitch bot integration |
-| Optional sign-in autostart | Real-game end-to-end acceptance |
-| Update notifications with manual installation | |
+- Native Windows interface with status window and notification-area controls
+- Per-user installation and in-place updates without administrator rights
+- Masked connection-key input, stored in the Windows Credential Manager
+- Read-only live match reader with schema-drift stop
+- Upload to the Deutsche Deadlock Community backend (API v3, schema 3) over HTTPS
+- Optional sign-in autostart
+- Update notifications with manual installation; nothing is downloaded or run automatically
 
-## Getting started
-
-1. Choose the desired published version from [Releases](https://github.com/EarlySalty/deadlock-live-match-collector/releases). The checksum links below refer specifically to v0.3.0.
-2. Verify the executable's SHA-256 against [SHA256SUMS.exe](https://github.com/EarlySalty/deadlock-live-match-collector/releases/download/v0.3.0/SHA256SUMS.exe). For the ZIP, use [SHA256SUMS](https://github.com/EarlySalty/deadlock-live-match-collector/releases/download/v0.3.0/SHA256SUMS).
-3. Follow the [German setup guide](packaging/Anleitung-Direkt.md) for isolated desktop evaluation.
-4. Use the tray menu to reopen the window or exit. Autostart is optional.
-
-Updates are notification-only: no automatic download, installation or execution. Public pre-release notifications are opt-in; see the release notes for the test-channel setting.
+See the [roadmap](docs/ROADMAP.md) for what is still open.
 
 ## Security & build integrity
 
-[![v0.3.0 VirusTotal](https://img.shields.io/badge/v0.3.0%20VirusTotal-0%20detections%20%2F%2068-2EA043)](https://www.virustotal.com/gui/file/692d220e0159454569ff6ad1f9531fec7cf3d04a157cc32e626ff30defd730b6)
 [![Release workflow](https://github.com/EarlySalty/deadlock-live-match-collector/actions/workflows/release.yml/badge.svg)](https://github.com/EarlySalty/deadlock-live-match-collector/actions/workflows/release.yml)
 
-The published v0.3.0 executable passed the mandatory release gates: reproducible Windows builds, ClamAV, VirusTotal, RustSec, Gitleaks, dependency verification and GitHub build attestations.
+A release is published only after all gates pass for the exact file: reproducible Windows builds, ClamAV, VirusTotal, RustSec, Gitleaks, dependency verification and GitHub build attestations. The scan results on a release page are a snapshot for that file, not a guarantee of safety. The executable is unsigned; never disable endpoint protection or ignore a specific warning.
 
-The release's [VirusTotal report](https://github.com/EarlySalty/deadlock-live-match-collector/releases/download/v0.3.0/virustotal-report.md) records **68 undetected, 0 malicious, 0 suspicious, 4 unsupported** for the exact published EXE. This is a historical result for v0.3.0, not a guarantee of safety or a continuously updated verdict. The executable is unsigned; never disable endpoint protection or ignore a specific warning.
-
-See [security and privacy](SECURITY.md), [release verification](docs/release-security.md) and the [software bill of materials](https://github.com/EarlySalty/deadlock-live-match-collector/releases/download/v0.3.0/cargo-sbom.cdx.json).
+See [security and privacy](SECURITY.md) and [release verification](docs/release-security.md).
 
 ## Development & documentation
 
