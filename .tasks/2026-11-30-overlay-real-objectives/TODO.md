@@ -16,7 +16,7 @@ Goal: overlay modules Objective-Timer and Soul-Vergleich fill from real collecto
 
 - Branch `feat/real-objectives-20261130`, version 0.4.3.
 - Supersedes `feat/collector-objective-health-043` (af448c2): no overlay consumer reads structure health, it changes the same schema, vectors and version number, and it would widen the gate surface without a user-visible effect. Not merged.
-- Release artifact may be built, but must NOT be published: release 0.4.2 is blocked by a Defender false positive (Microsoft submission e72343f6). Publishing waits on the Defender or code-signing decision.
+- Release artifact may be built, but must NOT be published: the published 0.4.2 pre-release is blocked by a Defender false positive (Microsoft submission e72343f6). Publishing waits on the Defender or code-signing decision.
 
 ## Next
 

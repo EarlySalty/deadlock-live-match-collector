@@ -6,6 +6,7 @@ This Windows x64 pre-release makes the Urn and Rift objective rows report what t
 
 - Urn presence is reported as an observation from the game without a timer.
 - Rift presence now follows the running contest in the game. A finished or not yet started Rift is reported as not present instead of active.
+- Carries the 0.4.2 fix for users upgrading from 0.4.1 or earlier: real matches are no longer rejected as incomplete. The reader keeps only rows of the two playing teams and spectators, ignores spectators when bounding the scoreboard and checks the roster by its two equal team sides; diagnostics log up to 64 listed rows.
 - The read-only process access and schema 3 upload eligibility remain unchanged. Missing game values are not estimated.
 
 ## What's included
