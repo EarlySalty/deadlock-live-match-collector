@@ -148,8 +148,12 @@ pub(crate) fn map(
             .collect(),
         timers: ObjectiveTimers {
             midboss: s.timers.midboss.as_ref().map(timer),
-            urn: s.timers.urn.as_ref().map(timer),
-            rift: s.timers.rift.as_ref().map(timer),
+            urn: s.timers.urn.as_ref().map(observed),
+            rift: s
+                .timers
+                .rift
+                .as_ref()
+                .map(|t| contested_rift(t, &s.timers.rift_state, s.clock.now)),
             bridge_buffs: s.timers.bridge_buffs.as_ref().map(timer),
         },
     }))
@@ -319,6 +323,25 @@ fn structure(o: &Objective, local: Option<deadlock_reader::Team>) -> Option<Stru
             snapshot::StructureState::Unknown => StructureState::Unknown,
         },
     })
+}
+
+fn observed(t: &timers::ObjectiveTimer) -> ObjectiveTimer {
+    ObjectiveTimer {
+        next_spawn_in: None,
+        source: TimerSource::Game,
+        ..timer(t)
+    }
+}
+
+fn contested_rift(
+    t: &timers::ObjectiveTimer,
+    state: &timers::RiftState,
+    now: Option<f32>,
+) -> ObjectiveTimer {
+    ObjectiveTimer {
+        present: Some(state.contested(now)),
+        ..observed(t)
+    }
 }
 
 fn timer(t: &timers::ObjectiveTimer) -> ObjectiveTimer {
@@ -607,6 +630,35 @@ pub(crate) mod tests {
         s.clock.tick_rate = 0.0;
         let (state, _) = clock_diagnostic(&s.clock);
         assert!(state.contains("tick_rate=out_of_range"));
+    }
+
+    #[test]
+    fn rift_presence_follows_the_contest_and_urn_presence_is_game_observed() {
+        let seen = timers::ObjectiveTimer {
+            present: Some(true),
+            count: Some(1),
+            next_spawn_in: None,
+            source: timers::TimerSource::Unknown,
+        };
+        let mut s = live(3);
+        s.timers.urn = Some(seen.clone());
+        s.timers.rift = Some(seen);
+        s.timers.rift_state = timers::RiftState {
+            give_up_at: Some(450.0),
+            scoring_team: Some(Side::AMBER),
+            ..Default::default()
+        };
+        let running = mapped(&s).timers;
+        let urn = running.urn.expect("urn row");
+        assert_eq!((urn.present, urn.source), (Some(true), TimerSource::Game));
+        let rift = running.rift.expect("rift row");
+        assert_eq!((rift.present, rift.source), (Some(true), TimerSource::Game));
+        s.timers.rift_state.give_up_at = Some(f32::MAX);
+        let idle = mapped(&s).timers.rift.expect("rift row");
+        assert_eq!(
+            (idle.present, idle.source),
+            (Some(false), TimerSource::Game)
+        );
     }
 
     #[test]

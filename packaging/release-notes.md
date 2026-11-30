@@ -1,11 +1,11 @@
-# Deadlock Live Match Collector 0.4.2 Preview
+# Deadlock Live Match Collector 0.4.3 Preview
 
-This Windows x64 pre-release fixes the live reader rejecting every real match sample in 0.4.0 and 0.4.1. A successful real-match upload with the current Deadlock build is not yet verified.
+This Windows x64 pre-release makes the Urn and Rift objective rows report what the game shows instead of a weak count. The compatible backend must be deployed before this version is distributed. A successful real-match upload with the current Deadlock build is not yet verified.
 
 ## What's new
 
-- Real matches were rejected as incomplete because the game lists an extra non-player row next to the twelve players and reports a player count that does not describe the roster. The reader now keeps only rows of the two playing teams and spectators, ignores spectators when bounding the scoreboard and checks the roster by its two equal team sides instead of that count.
-- Diagnostics from 0.4.1 stay in place and now log up to 64 listed rows instead of the first twelve.
+- Urn presence is reported as an observation from the game without a timer.
+- Rift presence now follows the running contest in the game. A finished or not yet started Rift is reported as not present instead of active.
 - The read-only process access and schema 3 upload eligibility remain unchanged. Missing game values are not estimated.
 
 ## What's included
