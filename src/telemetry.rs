@@ -1,6 +1,7 @@
 use crate::game_model::{
-    Eligibility, GameMode, GameSnapshot, MatchContext, ObjectiveTimer, PlayerSample, Provenance,
-    StructureKind, StructureState, Team, TeamSample, TimerSource,
+    Eligibility, GameMode, GameSnapshot, LocalPlayer, MatchContext, ObjectiveTimer, PlayerSample,
+    Provenance, RiftDetails, StreetBrawl, StructureKind, StructureState, Team, TeamSample,
+    TimerSource, UrnCarry,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -129,6 +130,10 @@ pub struct ObjectiveRow {
     pub source: &'static str,
     pub next_spawn_in_seconds: Option<u32>,
     pub estimated_spawn_in_seconds: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub carry: Option<UrnCarry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contest: Option<RiftDetails>,
 }
 
 fn objective(timer: Option<&ObjectiveTimer>, may_estimate: bool) -> Option<ObjectiveRow> {
@@ -147,6 +152,8 @@ fn objective(timer: Option<&ObjectiveTimer>, may_estimate: bool) -> Option<Objec
         },
         next_spawn_in_seconds: seconds.filter(|_| observed),
         estimated_spawn_in_seconds: seconds.filter(|_| estimated),
+        carry: None,
+        contest: None,
     })
 }
 
@@ -279,10 +286,26 @@ fn objectives(s: &GameSnapshot) -> ObjectiveRows {
             .then(|| objective(timer.as_ref(), may_estimate))
             .flatten()
     };
+    let urn = row(
+        &s.timers.urn,
+        s.timers.urn.as_ref().and_then(|timer| timer.present) == Some(false),
+    )
+    .map(|mut urn| {
+        urn.carry = s
+            .extras
+            .urn_carry
+            .clone()
+            .filter(|_| urn.present == Some(true));
+        urn
+    });
+    let rift = row(&s.timers.rift, false).map(|mut rift| {
+        rift.contest = s.extras.rift.clone();
+        rift
+    });
     ObjectiveRows {
         midboss: row(&s.timers.midboss, false),
-        urn: row(&s.timers.urn, false),
-        rift: row(&s.timers.rift, false),
+        urn,
+        rift,
         bridge_buffs: row(&s.timers.bridge_buffs, true),
     }
 }
@@ -371,6 +394,12 @@ struct MidbossTelemetry {
     #[serde(skip_serializing_if = "Option::is_none")]
     next_spawn_in_seconds: Option<u32>,
     source: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    health: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_health: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    midboss_kills: Option<u32>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -386,6 +415,9 @@ pub struct Observation {
     details: Option<MatchDetails>,
     paused: Option<bool>,
     midboss: Option<MidbossTelemetry>,
+    local_player: Option<LocalPlayer>,
+    lobby_avg_rank: Option<u32>,
+    street_brawl: Option<StreetBrawl>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -407,6 +439,12 @@ pub struct Payload {
     paused: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     midboss: Option<MidbossTelemetry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_player: Option<LocalPlayer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lobby_avg_rank: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    street_brawl: Option<StreetBrawl>,
 }
 
 impl Payload {
@@ -427,6 +465,9 @@ impl Payload {
             details: observation.details,
             paused: observation.paused,
             midboss: observation.midboss,
+            local_player: observation.local_player,
+            lobby_avg_rank: observation.lobby_avg_rank,
+            street_brawl: observation.street_brawl,
         }
     }
 }
@@ -646,10 +687,14 @@ fn midboss(s: &GameSnapshot) -> Option<MidbossTelemetry> {
         return None;
     }
     let present = timer.present?;
+    let health = s.extras.midboss_health.filter(|_| present);
     Some(MidbossTelemetry {
         present,
         next_spawn_in_seconds: limits::timer_seconds(timer.next_spawn_in).filter(|_| !present),
         source: "game",
+        health: health.map(|(current, _)| current),
+        max_health: health.map(|(_, max)| max),
+        midboss_kills: s.extras.midboss_kills,
     })
 }
 
@@ -775,6 +820,9 @@ pub(crate) fn diagnosed_observation(s: &GameSnapshot) -> Result<Observation, Dia
         game_seconds,
         paused: s.paused,
         midboss: midboss(s),
+        local_player: s.extras.local_player.clone(),
+        lobby_avg_rank: s.extras.lobby_avg_rank,
+        street_brawl: s.extras.street_brawl.clone(),
     })
 }
 
@@ -795,10 +843,16 @@ mod tests {
             game_mode: Some("normal"),
             details: None,
             paused: Some(false),
+            local_player: None,
+            lobby_avg_rank: None,
+            street_brawl: None,
             midboss: Some(MidbossTelemetry {
                 present: false,
                 next_spawn_in_seconds: Some(limits::TIMER_SECONDS as u32),
                 source: "game",
+                health: None,
+                max_health: None,
+                midboss_kills: None,
             }),
         };
         let packet = Payload::new(
@@ -838,7 +892,7 @@ mod tests {
     }
 
     #[test]
-    fn only_bridge_buffs_may_carry_an_estimate() {
+    fn urn_and_bridge_buffs_may_carry_an_estimate() {
         let mut s = GameSnapshot {
             game_mode: Some(GameMode::Normal),
             ..Default::default()
@@ -848,12 +902,13 @@ mod tests {
         s.timers.rift = Some(timer(TimerSource::Schedule));
         s.timers.bridge_buffs = Some(timer(TimerSource::Schedule));
         let rows = objectives(&s);
-        for row in [rows.midboss, rows.urn, rows.rift] {
+        for row in [rows.midboss, rows.rift] {
             let row = row.unwrap();
             assert_eq!(row.source, "schedule");
             assert_eq!(row.estimated_spawn_in_seconds, None);
             assert_eq!(row.next_spawn_in_seconds, None);
         }
+        assert_eq!(rows.urn.unwrap().estimated_spawn_in_seconds, Some(46));
         let bridge = rows.bridge_buffs.unwrap();
         assert_eq!(bridge.estimated_spawn_in_seconds, Some(46));
         s.timers.urn = Some(timer(TimerSource::Game));

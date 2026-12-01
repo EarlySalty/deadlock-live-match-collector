@@ -1,5 +1,5 @@
 use crate::{
-    desktop_runtime::{ConnectionProbe, Phase, Runtime, IDLE},
+    desktop_runtime::{ConnectionProbe, Phase, Runtime},
     reader_source::open_source,
     secret,
     window_layout::{
@@ -246,7 +246,7 @@ fn worker(
                 shared.1 = next;
             }
         }
-        match rx.recv_timeout(IDLE) {
+        match rx.recv_timeout(runtime.poll_delay(Instant::now())) {
             Ok(Command::Key(next_generation, key)) => {
                 generation = next_generation;
                 token = key.clone();

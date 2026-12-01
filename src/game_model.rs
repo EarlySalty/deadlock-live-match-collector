@@ -98,6 +98,7 @@ pub struct GameSnapshot {
     pub teams: Vec<TeamSample>,
     pub structures: Vec<StructureSample>,
     pub timers: ObjectiveTimers,
+    pub extras: MatchExtras,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -174,4 +175,80 @@ pub struct ObjectiveTimer {
     pub count: Option<usize>,
     pub next_spawn_in: Option<f32>,
     pub source: TimerSource,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MatchExtras {
+    pub midboss_health: Option<(u32, u32)>,
+    pub midboss_kills: Option<u32>,
+    pub rift: Option<RiftDetails>,
+    pub urn_carry: Option<UrnCarry>,
+    pub local_player: Option<LocalPlayer>,
+    pub lobby_avg_rank: Option<u32>,
+    pub street_brawl: Option<StreetBrawl>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct RiftDetails {
+    pub scoring_team: Option<&'static str>,
+    pub give_up_in_seconds: Option<u32>,
+    pub own_gold: Option<u32>,
+    pub enemy_gold: Option<u32>,
+    pub enable_state: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct UrnCarry {
+    pub gold_value: Option<u32>,
+    pub revealed: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct LocalPlayer {
+    pub respawn_in_seconds: Option<u32>,
+    pub ultimate: Option<Ultimate>,
+    pub has_rejuvenator: Option<bool>,
+    pub has_rebirth: Option<bool>,
+    pub rejuvenator_remaining_seconds: Option<DerivedTimer>,
+    pub bonus_counters: Option<BonusCounters>,
+    pub active_bridge_buffs: Option<Vec<ActiveBridgeBuff>>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Ultimate {
+    pub trained: bool,
+    pub ready: Option<bool>,
+    pub cooldown_in_seconds: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct DerivedTimer {
+    pub source: &'static str,
+    pub seconds: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct BonusCounter {
+    pub id: u32,
+    pub value: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct BonusCounters {
+    pub abilities: Vec<BonusCounter>,
+    pub modifiers: Vec<BonusCounter>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct ActiveBridgeBuff {
+    pub kind: &'static str,
+    pub remaining_seconds: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct StreetBrawl {
+    pub round: Option<u32>,
+    pub own_score: Option<u32>,
+    pub enemy_score: Option<u32>,
+    pub buy_countdown: Option<u32>,
 }

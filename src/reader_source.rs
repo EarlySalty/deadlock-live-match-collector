@@ -1,9 +1,11 @@
 use crate::game_model::{
-    AbilityUpgrade, Eligibility, GameMode, GameSnapshot, MatchContext, ObjectiveTimer,
-    ObjectiveTimers, PlayerSample, Provenance, StructureKind, StructureSample, StructureState,
-    Team, TeamSample, TimerSource,
+    AbilityUpgrade, ActiveBridgeBuff, BonusCounter, BonusCounters, DerivedTimer, Eligibility,
+    GameMode, GameSnapshot, LocalPlayer, MatchContext, MatchExtras, ObjectiveTimer,
+    ObjectiveTimers, PlayerSample, Provenance, RiftDetails, StreetBrawl, StructureKind,
+    StructureSample, StructureState, Team, TeamSample, TimerSource, Ultimate, UrnCarry,
 };
 use crate::game_source::{GameSource, SourceError};
+use crate::limits;
 use deadlock_data::HeroCatalog;
 use deadlock_reader::snapshot::{
     Context, LiveSnapshot, MatchClock, Objective, ObjectiveKind, Perspective, PlayerRow,
@@ -22,6 +24,7 @@ pub struct ReaderSource {
     heroes: HeroCatalog,
     detached: SourceError,
     clock: Option<MatchClock>,
+    estimates: Estimates,
 }
 
 impl ReaderSource {
@@ -35,6 +38,7 @@ impl ReaderSource {
             heroes,
             detached: SourceError::NotRunning,
             clock: None,
+            estimates: Estimates::default(),
         })
     }
 
@@ -79,7 +83,18 @@ impl GameSource for ReaderSource {
         match reader.live_snapshot() {
             Ok(sample) => {
                 self.clock = sample.as_ref().map(|s| s.clock);
-                match map(sample.as_ref(), &self.heroes) {
+                let mut mapped = map(sample.as_ref(), &self.heroes);
+                if let (Ok(Some(game)), Some(s)) = (&mut mapped, &sample) {
+                    if game.context == MatchContext::LivePlaying
+                        && game.eligibility == Eligibility::Eligible
+                    {
+                        read_visible_modifiers(&reader, s, game);
+                    }
+                    self.estimates.observe(game);
+                } else {
+                    self.estimates = Estimates::default();
+                }
+                match mapped {
                     Err(SourceError::Incompatible) => Err(self.reject_reader()),
                     mapped => {
                         self.supervisor.succeeded();
@@ -146,6 +161,7 @@ pub(crate) fn map(
             .iter()
             .filter_map(|o| structure(o, local))
             .collect(),
+        extras: extras(s, local),
         timers: ObjectiveTimers {
             midboss: s.timers.midboss.as_ref().map(timer),
             urn: s.timers.urn.as_ref().map(observed),
@@ -176,12 +192,16 @@ fn in_match(s: &LiveSnapshot) -> bool {
 }
 
 fn local_team(s: &LiveSnapshot) -> Option<deadlock_reader::Team> {
+    local_row(s)?.team.filter(deadlock_reader::Team::is_playing)
+}
+
+fn local_row(s: &LiveSnapshot) -> Option<&PlayerRow> {
     let mut locals = s.players.iter().filter(|row| row.is_local == Some(true));
     let local = locals.next()?;
     if locals.next().is_some() || local.is_spectator {
         return None;
     }
-    local.team.filter(deadlock_reader::Team::is_playing)
+    Some(local)
 }
 
 fn side(team: Option<deadlock_reader::Team>, local: Option<deadlock_reader::Team>) -> Option<Team> {
@@ -339,7 +359,7 @@ fn contested_rift(
     now: Option<f32>,
 ) -> ObjectiveTimer {
     ObjectiveTimer {
-        present: Some(state.contested(now)),
+        present: now.map(|_| state.contested(now)),
         ..observed(t)
     }
 }
@@ -357,9 +377,348 @@ fn timer(t: &timers::ObjectiveTimer) -> ObjectiveTimer {
     }
 }
 
+fn extras(s: &LiveSnapshot, local: Option<deadlock_reader::Team>) -> MatchExtras {
+    let Some(team) = local.filter(|_| in_match(s)) else {
+        return MatchExtras::default();
+    };
+    let normal = s.game_mode == Some(deadlock_reader::GameMode::Normal);
+    let hp = &s.timers.midboss_state;
+    let midboss_health = nonnegative(hp.health, 1_000_000)
+        .zip(nonnegative(hp.max_health, 1_000_000))
+        .filter(|&(health, max)| normal && max > 0 && health <= max);
+    let rift = &s.timers.rift_state;
+    let give_up = limits::timer_seconds(rift.seconds_until_give_up(s.clock.now));
+    let enable_state = match rift.cash_in_enable_state {
+        Some(0) => Some("pending"),
+        Some(2) => Some("live"),
+        _ => None,
+    };
+    let (own, enemy) = team_values(team, rift.amber_gold, rift.sapphire_gold);
+    let rift_details =
+        (normal && (give_up.is_some() || enable_state.is_some())).then(|| RiftDetails {
+            scoring_team: give_up.and_then(|_| match side(rift.scoring_team, local) {
+                Some(Team::Own) => Some("own"),
+                Some(Team::Enemy) => Some("enemy"),
+                _ => None,
+            }),
+            give_up_in_seconds: give_up,
+            own_gold: nonnegative(own, limits::SOULS),
+            enemy_gold: nonnegative(enemy, limits::SOULS),
+            enable_state,
+        });
+    let street_brawl = s
+        .street_brawl
+        .as_ref()
+        .filter(|_| s.game_mode == Some(deadlock_reader::GameMode::StreetBrawl))
+        .map(|state| {
+            let (own, enemy) = team_values(team, state.amber_score, state.sapphire_score);
+            StreetBrawl {
+                round: nonnegative(state.round, 1000),
+                own_score: nonnegative(own, 1000),
+                enemy_score: nonnegative(enemy, 1000),
+                buy_countdown: nonnegative(state.last_buy_countdown, limits::TIMER_SECONDS as u32),
+            }
+        });
+    MatchExtras {
+        midboss_health,
+        midboss_kills: limits::within(s.midboss_kills, 1000).filter(|_| normal),
+        rift: rift_details,
+        local_player: local_row(s).map(|row| local_player(row, s.clock.now)),
+        lobby_avg_rank: normal.then(|| lobby_rank(s)).flatten(),
+        street_brawl,
+        ..MatchExtras::default()
+    }
+}
+
+fn team_values<T>(team: deadlock_reader::Team, amber: T, sapphire: T) -> (T, T) {
+    if team == deadlock_reader::Team::AMBER {
+        (amber, sapphire)
+    } else {
+        (sapphire, amber)
+    }
+}
+
+fn nonnegative(value: Option<i32>, max: u32) -> Option<u32> {
+    limits::within(value.and_then(|n| u32::try_from(n).ok()), max)
+}
+
+fn remaining(end: Option<f32>, now: Option<f32>) -> Option<u32> {
+    let seconds = end? - now?;
+    limits::timer_seconds(seconds.is_finite().then(|| seconds.max(0.0)))
+}
+
+fn local_player(row: &PlayerRow, now: Option<f32>) -> LocalPlayer {
+    let ultimate = row.ultimate_trained.map(|trained| {
+        let cooldown = trained
+            .then(|| remaining(row.ultimate_cooldown_end, now))
+            .flatten();
+        Ultimate {
+            trained,
+            ready: if trained {
+                cooldown.map(|seconds| seconds == 0)
+            } else {
+                Some(false)
+            },
+            cooldown_in_seconds: cooldown,
+        }
+    });
+    let bonus_counters = row
+        .bonus_counters
+        .as_ref()
+        .filter(|c| c.pairing_holds() && c.abilities.len() <= 64 && c.modifiers.len() <= 64)
+        .map(|c| BonusCounters {
+            abilities: c
+                .ability_counters()
+                .map(|(id, value)| BonusCounter { id, value })
+                .collect(),
+            modifiers: c
+                .modifier_counters()
+                .map(|(id, value)| BonusCounter { id, value })
+                .collect(),
+        });
+    LocalPlayer {
+        respawn_in_seconds: remaining(row.respawn_time, now)
+            .filter(|_| row.is_alive == Some(false)),
+        ultimate,
+        has_rejuvenator: row.has_rejuvenator,
+        has_rebirth: row.has_rebirth,
+        bonus_counters,
+        ..LocalPlayer::default()
+    }
+}
+
+fn lobby_rank(s: &LiveSnapshot) -> Option<u32> {
+    let mut sum = 0;
+    let mut count = 0;
+    for row in s.players.iter().filter(|row| row.is_playing()) {
+        let packed = row.packed_rank?;
+        let (tier, subrank) = (packed / 10, packed % 10);
+        if row.is_bot || !(1..=11).contains(&tier) || !(1..=6).contains(&subrank) {
+            return None;
+        }
+        sum += (tier - 1) * 6 + (subrank - 1);
+        count += 1;
+    }
+    if count == 0 || s.expected_player_count != Some(count) {
+        return None;
+    }
+    let average = (sum + count / 2) / count;
+    Some((average / 6 + 1) * 10 + average % 6 + 1)
+}
+
+fn read_visible_modifiers(
+    reader: &deadlock_reader::Reader,
+    s: &LiveSnapshot,
+    game: &mut GameSnapshot,
+) {
+    if game.game_mode != Some(GameMode::Normal) {
+        return;
+    }
+    let local = local_team(s);
+    for row in s.players.iter().filter(|row| row.is_playing()) {
+        let Some(modifiers) = row
+            .pawn
+            .and_then(|pawn| snapshot::read_modifiers(reader, pawn))
+        else {
+            continue;
+        };
+        if row.is_local == Some(true) {
+            if let Some(player) = &mut game.extras.local_player {
+                player.active_bridge_buffs =
+                    s.clock.now.map(|now| active_bridge_buffs(&modifiers, now));
+            }
+        }
+        if game.extras.urn_carry.is_none() {
+            game.extras.urn_carry = modifiers
+                .iter()
+                .filter(|m| m.disabled != Some(true))
+                .filter_map(|modifier| snapshot::read_urn_carry(reader, modifier))
+                .find(|carry| carry.revealed == Some(true) || row.team == local)
+                .map(|carry| UrnCarry {
+                    gold_value: nonnegative(carry.gold_value, limits::SOULS),
+                    revealed: carry.revealed,
+                });
+        }
+    }
+    if game.extras.urn_carry.is_some() {
+        if let Some(urn) = &mut game.timers.urn {
+            urn.present = Some(true);
+        }
+    }
+}
+
+fn active_bridge_buffs(modifiers: &[snapshot::Modifier], now: f32) -> Vec<ActiveBridgeBuff> {
+    [
+        ("CCitadel_Modifier_PowerUp_Casting", "spirit"),
+        ("CCitadel_Modifier_PowerUp_Gun", "gun"),
+        ("CCitadel_Modifier_PowerUp_Movement", "movement"),
+        ("CCitadel_Modifier_PowerUp_Survival", "survival"),
+    ]
+    .into_iter()
+    .filter_map(|(class, kind)| {
+        let remaining_seconds = modifiers
+            .iter()
+            .filter(|m| m.class.as_deref() == Some(class) && m.disabled == Some(false))
+            .filter_map(|m| {
+                let left = m.expires_at()? - now;
+                limits::timer_seconds(Some(left)).filter(|seconds| *seconds > 0)
+            })
+            .max()?;
+        Some(ActiveBridgeBuff {
+            kind,
+            remaining_seconds,
+        })
+    })
+    .collect()
+}
+
+const DEFAULT_REJUV_BUFF_DURATION: u32 = 180;
+
+#[derive(Default)]
+struct Estimates {
+    match_id: Option<u64>,
+    clock: u32,
+    urn_present: Option<bool>,
+    urn_spawn: Option<u32>,
+    rejuv_active: Option<bool>,
+    rejuv_since: Option<u32>,
+}
+
+impl Estimates {
+    fn observe(&mut self, game: &mut GameSnapshot) {
+        let Some((id, now)) = game
+            .match_token
+            .zip(limits::clock_seconds(game.playing_seconds))
+            .filter(|_| {
+                game.context == MatchContext::LivePlaying
+                    && game.eligibility == Eligibility::Eligible
+            })
+        else {
+            *self = Self::default();
+            return;
+        };
+        if self.match_id != Some(id) || now < self.clock {
+            *self = Self {
+                match_id: Some(id),
+                urn_spawn: (now < 600).then_some(600),
+                ..Self::default()
+            };
+        }
+        self.clock = now;
+        if game.game_mode == Some(GameMode::Normal) {
+            self.urn(game.timers.urn.as_mut(), now);
+        }
+        let Some(player) = &mut game.extras.local_player else {
+            self.rejuv_active = None;
+            self.rejuv_since = None;
+            return;
+        };
+        if player.has_rejuvenator != Some(true) {
+            self.rejuv_since = None;
+        } else if self.rejuv_active == Some(false) {
+            self.rejuv_since = Some(now);
+        }
+        self.rejuv_active = player.has_rejuvenator;
+        player.rejuvenator_remaining_seconds = self.rejuv_since.and_then(|since| {
+            let seconds = DEFAULT_REJUV_BUFF_DURATION.checked_sub(now - since)?;
+            (seconds > 0).then_some(DerivedTimer {
+                source: "derived",
+                seconds,
+            })
+        });
+    }
+
+    fn urn(&mut self, urn: Option<&mut ObjectiveTimer>, now: u32) {
+        let present = urn.as_ref().and_then(|row| row.present);
+        match (self.urn_present, present) {
+            (_, Some(true)) => self.urn_spawn = None,
+            (Some(true), Some(false)) => self.urn_spawn = Some(now + 300),
+            _ => {}
+        }
+        self.urn_present = present;
+        if let Some((urn, seconds)) =
+            urn.zip(self.urn_spawn.and_then(|spawn| spawn.checked_sub(now)))
+        {
+            if present == Some(false) {
+                urn.source = TimerSource::Schedule;
+                urn.next_spawn_in = Some(seconds as f32);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn objective_estimates_follow_observed_edges_and_reset_between_matches() {
+        let mut estimates = Estimates::default();
+        for (match_id, clock, present, rejuv, expected_urn, expected_rejuv) in [
+            (8, 540, false, true, Some(60.0), None),
+            (8, 600, true, false, None, None),
+            (8, 640, false, true, Some(300.0), Some(180)),
+            (8, 700, false, true, Some(240.0), Some(120)),
+            (8, 820, false, true, Some(120.0), None),
+            (9, 20, false, true, Some(580.0), None),
+        ] {
+            let mut game = GameSnapshot {
+                match_token: Some(match_id),
+                context: MatchContext::LivePlaying,
+                eligibility: Eligibility::Eligible,
+                playing_seconds: Some(clock as f32),
+                game_mode: Some(GameMode::Normal),
+                timers: ObjectiveTimers {
+                    urn: Some(ObjectiveTimer {
+                        present: Some(present),
+                        source: TimerSource::Game,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                extras: MatchExtras {
+                    local_player: Some(LocalPlayer {
+                        has_rejuvenator: Some(rejuv),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            estimates.observe(&mut game);
+            let urn = game.timers.urn.unwrap();
+            assert_eq!(urn.next_spawn_in, expected_urn);
+            assert_eq!(urn.source == TimerSource::Schedule, expected_urn.is_some());
+            assert_eq!(
+                game.extras
+                    .local_player
+                    .unwrap()
+                    .rejuvenator_remaining_seconds
+                    .map(|timer| timer.seconds),
+                expected_rejuv
+            );
+        }
+    }
+
+    #[test]
+    fn bridge_buff_uses_a_timed_local_powerup_class() {
+        let buff = snapshot::Modifier {
+            class: Some("CCitadel_Modifier_PowerUp_Movement".into()),
+            creation_time: Some(5.0),
+            duration: Some(160.0),
+            disabled: Some(false),
+            ..Default::default()
+        };
+        assert_eq!(
+            active_bridge_buffs(std::slice::from_ref(&buff), 65.0),
+            vec![ActiveBridgeBuff {
+                kind: "movement",
+                remaining_seconds: 100
+            }]
+        );
+        assert!(active_bridge_buffs(&[buff], 165.0).is_empty());
+    }
+
     use deadlock_reader::{GameState, HeroId, Team as Side};
 
     pub(crate) struct Names;

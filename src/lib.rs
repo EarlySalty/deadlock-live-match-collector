@@ -33,7 +33,7 @@ use std::collections::HashSet;
 use std::io::{self, Write};
 use std::mem::discriminant;
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use game_model::{Eligibility, GameSnapshot, MatchContext, Provenance};
 use game_source::{GameSource, SourceError};
@@ -46,8 +46,9 @@ use telemetry::{Observation, Payload};
 const ENDPOINT: &str = "https://deutsche-deadlock-community.de/twitch/api/v3/live-match";
 #[cfg(feature = "internal-test")]
 const ENDPOINT: &str = "https://localhost:8443/twitch/api/v3/live-match";
-const PERIOD: Duration = Duration::from_secs(3);
-const REQUEST_TIMEOUT: Duration = PERIOD;
+const PERIOD: Duration = Duration::from_secs(1);
+const BASE_RETRY: Duration = Duration::from_secs(3);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_RETRY: Duration = Duration::from_secs(60);
 #[cfg(all(windows, any(not(test), not(feature = "internal-test"))))]
 const APP_FOLDER: &str = "DeadlockLiveMatchCollector";
@@ -464,6 +465,10 @@ fn upload(
                 .get(reqwest::header::RETRY_AFTER)
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| retry_after(value, SystemTime::now()));
+            let _ = std::io::copy(
+                &mut std::io::Read::take(response, 4096),
+                &mut std::io::sink(),
+            );
             Ok((status, delay))
         }
         Err(_) => Ok((Status::Unreachable, None)),
@@ -476,7 +481,7 @@ struct RetryPacing {
 
 impl RetryPacing {
     fn new() -> Self {
-        Self { delay: PERIOD }
+        Self { delay: BASE_RETRY }
     }
 
     fn after(&mut self, status: &Status, hint: Option<Duration>) -> Duration {
@@ -485,7 +490,7 @@ impl RetryPacing {
             self.delay.max(hint.unwrap_or_default()).min(MAX_RETRY)
         } else {
             if *status == Status::Sending {
-                self.delay = PERIOD;
+                self.delay = BASE_RETRY;
             }
             PERIOD
         }
@@ -569,6 +574,7 @@ fn run() {
     let mut writer = Writer::new();
     eprintln!("{} Beenden mit Strg+C.", announcer.shown().message());
     loop {
+        let started = Instant::now();
         let (status, hint) = match read(&mut source, &mut writer) {
             Ok(observation) => match writer.packet(observation) {
                 Ok(data) => match upload(&client, ENDPOINT, &token, &data) {
@@ -594,10 +600,15 @@ fn run() {
             Err(status) => (status, None),
         };
         let delay = pacing.after(&status, hint);
+        let elapsed = if status == Status::Sending {
+            started.elapsed()
+        } else {
+            Duration::ZERO
+        };
         if let Some(message) = announcer.observe(status) {
             eprintln!("{message}");
         }
-        thread::sleep(delay);
+        thread::sleep(delay.saturating_sub(elapsed));
     }
 }
 
@@ -1354,10 +1365,10 @@ mod tests {
     fn retry_backoff_is_bounded_and_resets_only_on_success() {
         let mut pacing = RetryPacing::new();
         for (status, expected) in [
-            (Status::Rejected(404), PERIOD * 2),
-            (Status::Rejected(429), PERIOD * 4),
-            (Status::Rejected(503), PERIOD * 8),
-            (Status::Unreachable, PERIOD * 16),
+            (Status::Rejected(404), BASE_RETRY * 2),
+            (Status::Rejected(429), BASE_RETRY * 4),
+            (Status::Rejected(503), BASE_RETRY * 8),
+            (Status::Unreachable, BASE_RETRY * 16),
             (Status::Rejected(500), MAX_RETRY),
             (Status::Unreachable, MAX_RETRY),
         ] {
@@ -1372,17 +1383,17 @@ mod tests {
         );
         assert_eq!(
             pacing.after(&Status::Rejected(429), Some(PERIOD)),
-            PERIOD * 4
+            BASE_RETRY * 4
         );
         assert_eq!(pacing.after(&Status::Sending, None), PERIOD);
-        assert_eq!(pacing.after(&Status::Unreachable, None), PERIOD * 2);
+        assert_eq!(pacing.after(&Status::Unreachable, None), BASE_RETRY * 2);
     }
 
     #[test]
     fn retry_after_supports_seconds_dates_and_invalid_values() {
         let now = SystemTime::UNIX_EPOCH + MAX_RETRY * 28_000_000;
         assert_eq!(retry_after("0", now), Some(Duration::ZERO));
-        assert_eq!(retry_after(" 21 ", now), Some(PERIOD * 7));
+        assert_eq!(retry_after(" 21 ", now), Some(Duration::from_secs(21)));
         assert_eq!(
             retry_after("9999999999999999999999999", now),
             Some(MAX_RETRY)
@@ -1549,6 +1560,37 @@ mod tests {
             upload(&client, &endpoint, "synthetic-test-only", &fresh),
             Ok((Status::Unreachable, None))
         );
+    }
+
+    #[test]
+    fn upload_reuses_a_connection_after_a_nonempty_response() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!(
+            "http://{}/twitch/api/v3/live-match",
+            listener.local_addr().unwrap()
+        );
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(REQUEST_TIMEOUT)).unwrap();
+            for reply in [
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\n\r\nbusy",
+                "HTTP/1.1 204 No Content\r\n\r\n",
+            ] {
+                read_mock_post(&mut stream);
+                stream.write_all(reply.as_bytes()).unwrap();
+            }
+        });
+        let client = client_builder().build().unwrap();
+        let body = serde_json::json!({"sample": 1});
+        assert_eq!(
+            upload(&client, &endpoint, "synthetic-test-only", &body),
+            Ok((Status::Rejected(503), None))
+        );
+        assert_eq!(
+            upload(&client, &endpoint, "synthetic-test-only", &body),
+            Ok((Status::Sending, None))
+        );
+        server.join().unwrap();
     }
 
     #[test]

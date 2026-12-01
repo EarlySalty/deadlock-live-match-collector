@@ -283,6 +283,7 @@ fn invalid_optional_values_and_unknown_are_not_invented() {
     });
     s.timers.urn = Some(ObjectiveTimer {
         source: TimerSource::Schedule,
+        present: Some(true),
         next_spawn_in: Some(2.0),
         ..Default::default()
     });
@@ -306,4 +307,73 @@ fn invalid_optional_values_and_unknown_are_not_invented() {
     assert!(b["details"]["objectives"]["midboss"].is_null());
     s.game_mode = None;
     assert!(wire(&s)["details"].is_null());
+}
+
+#[test]
+fn live_extension_serializes_viewer_fields_against_schema() {
+    let mut s = snapshot();
+    let seen = |present| ObjectiveTimer {
+        present: Some(present),
+        source: TimerSource::Game,
+        ..Default::default()
+    };
+    s.timers.midboss = Some(seen(true));
+    s.timers.rift = Some(seen(true));
+    s.timers.urn = Some(seen(true));
+    s.extras = MatchExtras {
+        midboss_health: Some((4500, 8000)),
+        midboss_kills: Some(1),
+        rift: Some(RiftDetails {
+            scoring_team: Some("enemy"),
+            give_up_in_seconds: Some(60),
+            own_gold: Some(0),
+            enemy_gold: Some(5000),
+            enable_state: Some("live"),
+        }),
+        urn_carry: Some(UrnCarry {
+            gold_value: Some(3200),
+            revealed: Some(true),
+        }),
+        lobby_avg_rank: Some(65),
+        local_player: Some(LocalPlayer {
+            respawn_in_seconds: Some(12),
+            ultimate: Some(Ultimate {
+                trained: true,
+                ready: Some(true),
+                cooldown_in_seconds: Some(0),
+            }),
+            has_rejuvenator: Some(true),
+            rejuvenator_remaining_seconds: Some(DerivedTimer {
+                source: "derived",
+                seconds: 95,
+            }),
+            active_bridge_buffs: Some(vec![ActiveBridgeBuff {
+                kind: "gun",
+                remaining_seconds: 50,
+            }]),
+            bonus_counters: Some(BonusCounters {
+                abilities: vec![BonusCounter { id: 1, value: 2 }],
+                modifiers: vec![],
+            }),
+            ..Default::default()
+        }),
+        street_brawl: None,
+    };
+    let body = wire(&s);
+    assert_eq!(body["midboss"]["health"], 4500);
+    assert_eq!(body["midboss"]["midboss_kills"], 1);
+    assert_eq!(
+        body["details"]["objectives"]["rift"]["contest"]["give_up_in_seconds"],
+        60
+    );
+    assert_eq!(
+        body["details"]["objectives"]["urn"]["carry"]["gold_value"],
+        3200
+    );
+    assert_eq!(body["local_player"]["ultimate"]["ready"], true);
+    assert_eq!(
+        body["local_player"]["active_bridge_buffs"][0]["kind"],
+        "gun"
+    );
+    assert_eq!(body["lobby_avg_rank"], 65);
 }

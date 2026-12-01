@@ -170,6 +170,15 @@ impl Runtime {
         self.fatal = None;
         self.next = Instant::now();
     }
+    #[cfg(windows)]
+    pub(crate) fn poll_delay(&self, now: Instant) -> Duration {
+        if self.pid.is_some() && self.token.is_some() && self.fatal.is_none() {
+            IDLE.min(self.next.saturating_duration_since(now))
+        } else {
+            IDLE
+        }
+    }
+
     pub(crate) fn tick(
         &mut self,
         pid: Result<Option<u32>, ()>,
@@ -579,7 +588,7 @@ mod tests {
         assert!(r.tick(Ok(None), now, || panic!()).contains("geschlossen"));
         r.tick(Ok(Some(10)), now, open);
         assert_eq!(polls.get(), 1);
-        r.tick(Ok(Some(10)), now + IDLE, || panic!());
+        r.tick(Ok(Some(10)), now + PERIOD / 2, || panic!());
         assert_eq!(polls.get(), 1);
         r.tick(Ok(Some(11)), now + IDLE, open);
         assert_eq!(drops.get(), 1);
@@ -930,7 +939,7 @@ mod tests {
         assert!(r
             .tick_with(
                 Ok(Some(1)),
-                now + PERIOD * 2,
+                now + BASE_RETRY * 2,
                 || panic!(),
                 |_, _, payload| {
                     let p = serde_json::to_value(payload).unwrap();
@@ -946,7 +955,7 @@ mod tests {
         assert!(r
             .tick_with(
                 Ok(Some(1)),
-                now + PERIOD * 3,
+                now + BASE_RETRY * 2 + PERIOD,
                 || panic!(),
                 |_, _, _| Err(SendError::Fatal(FatalUpload::KeyRejected))
             )
@@ -954,7 +963,7 @@ mod tests {
         assert_eq!(r.phase, Phase::Stopped);
         r.tick_with(
             Ok(Some(1)),
-            now + PERIOD * 5,
+            now + BASE_RETRY * 2 + PERIOD * 3,
             || panic!(),
             |_, _, _| panic!(),
         );
@@ -962,7 +971,7 @@ mod tests {
         assert!(r.fatal.is_none());
         r.tick_with(
             Ok(None),
-            now + PERIOD * 5 + IDLE,
+            now + BASE_RETRY * 2 + PERIOD * 3 + IDLE,
             || panic!(),
             |_, _, _| panic!(),
         );
