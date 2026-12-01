@@ -1,13 +1,13 @@
-# Deadlock Live Match Collector 0.4.3 Preview
+# Deadlock Live Match Collector 0.4.4 Preview
 
-This Windows x64 pre-release makes the Urn and Rift objective rows report what the game shows instead of a weak count. The compatible backend must be deployed before this version is distributed. A successful real-match upload with the current Deadlock build is not yet verified.
+This Windows x64 candidate uploads once per second and reuses the upload connection. Deploy the compatible schema 3 backend before distributing it. The local build has no release approval.
 
 ## What's new
 
-- Urn presence is reported as an observation from the game without a timer.
-- Rift presence now follows the running contest in the game. A finished or not yet started Rift is reported as not present instead of active.
-- Carries the 0.4.2 fix for users upgrading from 0.4.1 or earlier: real matches are no longer rejected as incomplete. The reader keeps only rows of the two playing teams and spectators, ignores spectators when bounding the scoreboard and checks the roster by its two equal team sides; diagnostics log up to 64 listed rows.
-- The read-only process access and schema 3 upload eligibility remain unchanged. Missing game values are not estimated.
+- Mid-Boss health and kills, Rift contest state, and visible Urn carry value reach the overlay.
+- Urn spawn and Rejuvenator duration estimates are labeled. Bridge spawn estimates are available while per-bridge pickup verification remains open.
+- The collector reports local respawn, ultimate readiness and cooldown, active buffs, and bonus counters. The backend projects the widget fields to the public overlay.
+- An updated local candidate replaces a previously installed 0.4.3 executable.
 
 ## What's included
 

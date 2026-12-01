@@ -42,3 +42,9 @@ The original privacy rule excluded ability cooldowns. The extension adds
 remaining local ultimate cooldown seconds at a specific path. The old guard
 tested only the old field name. Document the exception and reject timer
 objects in other sections and raw timestamps inside the local timer.
+
+## Local package version
+
+The installer launches the existing EXE when its version is equal to the
+incoming file. Use 0.4.4 for the local package so users with 0.4.3 installed
+actually run this build. The release environment remains disabled.
