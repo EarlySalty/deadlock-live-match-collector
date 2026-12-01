@@ -23,3 +23,22 @@ The 3-second value had moved from the upload period to that declaration when
 cadence changed. Runtime tests verified timing behavior and missed the source
 rule. The client builder consumes the same timeout for CLI, desktop uploads,
 and probes. Keep all those paths on the shared transport timing value.
+
+## Gate round 2
+
+A PID change reset the poll deadline while retaining the writer lease retry
+deadline. The early session-wait return did not update the poll deadline and
+the worker adopted zero delay. The existing PID-change test checked session
+requests and sample freshness. It did not check the worker's computed sleep.
+The session retry and normal upload paths already assign their deadlines.
+
+Both edge-based timers stamped the first sample after an observed change.
+Upload backoff can separate samples by up to 60 seconds. The tests used
+monotonic samples without a maximum edge gap, and both Urn and Rejuvenator
+shared that assumption. Require observations within three game seconds before
+starting either estimate. A running estimate keeps its original deadline.
+
+The original privacy rule excluded ability cooldowns. The extension adds
+remaining local ultimate cooldown seconds at a specific path. The old guard
+tested only the old field name. Document the exception and reject timer
+objects in other sections and raw timestamps inside the local timer.

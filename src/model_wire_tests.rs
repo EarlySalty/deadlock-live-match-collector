@@ -283,7 +283,6 @@ fn invalid_optional_values_and_unknown_are_not_invented() {
     });
     s.timers.urn = Some(ObjectiveTimer {
         source: TimerSource::Schedule,
-        present: Some(true),
         next_spawn_in: Some(2.0),
         ..Default::default()
     });

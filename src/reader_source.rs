@@ -573,6 +573,9 @@ fn active_bridge_buffs(modifiers: &[snapshot::Modifier], now: f32) -> Vec<Active
 }
 
 const DEFAULT_REJUV_BUFF_DURATION: u32 = 180;
+const MAX_EDGE_GAP_SECONDS: u32 = 3;
+const URN_FIRST_SPAWN_SECONDS: u32 = 600;
+const URN_RESPAWN_SECONDS: u32 = 300;
 
 #[derive(Default)]
 struct Estimates {
@@ -597,16 +600,20 @@ impl Estimates {
             *self = Self::default();
             return;
         };
+        let consecutive = self.match_id == Some(id)
+            && now
+                .checked_sub(self.clock)
+                .is_some_and(|gap| gap <= MAX_EDGE_GAP_SECONDS);
         if self.match_id != Some(id) || now < self.clock {
             *self = Self {
                 match_id: Some(id),
-                urn_spawn: (now < 600).then_some(600),
+                urn_spawn: (now < URN_FIRST_SPAWN_SECONDS).then_some(URN_FIRST_SPAWN_SECONDS),
                 ..Self::default()
             };
         }
         self.clock = now;
         if game.game_mode == Some(GameMode::Normal) {
-            self.urn(game.timers.urn.as_mut(), now);
+            self.urn(game.timers.urn.as_mut(), now, consecutive);
         }
         let Some(player) = &mut game.extras.local_player else {
             self.rejuv_active = None;
@@ -615,7 +622,7 @@ impl Estimates {
         };
         if player.has_rejuvenator != Some(true) {
             self.rejuv_since = None;
-        } else if self.rejuv_active == Some(false) {
+        } else if consecutive && self.rejuv_active == Some(false) {
             self.rejuv_since = Some(now);
         }
         self.rejuv_active = player.has_rejuvenator;
@@ -628,11 +635,13 @@ impl Estimates {
         });
     }
 
-    fn urn(&mut self, urn: Option<&mut ObjectiveTimer>, now: u32) {
+    fn urn(&mut self, urn: Option<&mut ObjectiveTimer>, now: u32, consecutive: bool) {
         let present = urn.as_ref().and_then(|row| row.present);
         match (self.urn_present, present) {
             (_, Some(true)) => self.urn_spawn = None,
-            (Some(true), Some(false)) => self.urn_spawn = Some(now + 300),
+            (Some(true), Some(false)) if consecutive => {
+                self.urn_spawn = Some(now + URN_RESPAWN_SECONDS)
+            }
             _ => {}
         }
         self.urn_present = present;
@@ -657,9 +666,12 @@ pub(crate) mod tests {
         for (match_id, clock, present, rejuv, expected_urn, expected_rejuv) in [
             (8, 540, false, true, Some(60.0), None),
             (8, 600, true, false, None, None),
-            (8, 640, false, true, Some(300.0), Some(180)),
-            (8, 700, false, true, Some(240.0), Some(120)),
-            (8, 820, false, true, Some(120.0), None),
+            (8, 601, false, true, Some(300.0), Some(180)),
+            (8, 661, false, true, Some(240.0), Some(120)),
+            (8, 781, false, true, Some(120.0), None),
+            (8, 901, true, false, None, None),
+            (8, 961, false, true, None, None),
+            (8, 962, false, true, None, None),
             (9, 20, false, true, Some(580.0), None),
         ] {
             let mut game = GameSnapshot {

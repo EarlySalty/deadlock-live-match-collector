@@ -170,7 +170,6 @@ impl Runtime {
         self.fatal = None;
         self.next = Instant::now();
     }
-    #[cfg(windows)]
     pub(crate) fn poll_delay(&self, now: Instant) -> Duration {
         if self.pid.is_some() && self.token.is_some() && self.fatal.is_none() {
             IDLE.min(self.next.saturating_duration_since(now))
@@ -259,6 +258,7 @@ impl Runtime {
         let (status, hint) = match observed {
             Ok(_) if !self.leased => {
                 if now < self.session_next {
+                    self.next = self.session_next;
                     return self.show(
                         Phase::InMatch,
                         "Warte auf sichere Server-Sitzung; kein Upload.",
@@ -434,7 +434,7 @@ fn request_session(
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| retry_after(v, SystemTime::now()))
                 .unwrap_or(MAX_RETRY);
-            Ok(SessionReply::Wait(hint.max(PERIOD)))
+            Ok(SessionReply::Wait(hint.max(BASE_RETRY)))
         }
         _ => wait(),
     }
@@ -735,7 +735,7 @@ mod tests {
             listener.local_addr().unwrap()
         );
         let id = uuid::Uuid::new_v4();
-        let server_retry = PERIOD * 2;
+        let server_retry = BASE_RETRY * 2;
         let server = thread::spawn(move || {
             let valid = format!(r#"{{"writer_id":"{id}","next_sequence":2,"next_match_epoch":2}}"#);
             let throttled = format!("Retry-After: {}\r\n", server_retry.as_secs());
@@ -820,6 +820,9 @@ mod tests {
             |_, _| panic!(),
             |_, _, _| panic!(),
         );
+        assert_eq!(r.poll_delay(now + IDLE * 2), IDLE);
+        assert_eq!(r.poll_delay(retry - PERIOD), PERIOD);
+        assert_eq!(r.next, retry);
         r.tick_with_session(
             Ok(None),
             retry,

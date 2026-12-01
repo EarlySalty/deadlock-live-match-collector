@@ -20,8 +20,11 @@ HTTPS POST /twitch/api/v3/live-match, Content-Type application/json, Authorizati
 | paused | Optional nullable boolean |
 | midboss | Optional nullable game-observed normal-mode state; present boolean, source game, optional nullable countdown 0–7200; no countdown while present |
 | details | Optional nullable full details object, schema_version=1 |
+| local_player | Optional local respawn, ultimate, Rejuvenator, Rebirth, bonus counters and held Bridge Buffs |
+| lobby_avg_rank | Optional packed rank average for a complete ranked roster |
+| street_brawl | Optional round, side-relative scores, and buy countdown for Street Brawl |
 
-Keep real match IDs volatile and local. Unavailable statistics are omitted or null, never invented zeros. Skip ineligible, spectator, drifted or uncertain local-player/clock samples. Do not send names, Steam/account IDs, raw match IDs, addresses, raw memory, positions, hidden enemy statistics or ability cooldowns. A successful read, local sequence or wall clock is not a game heartbeat.
+Keep real match IDs volatile and local. Unavailable statistics are omitted or null, never invented zeros. Skip ineligible, spectator, drifted or uncertain local-player/clock samples. Do not send names, Steam/account IDs, raw match IDs, addresses, raw memory, positions, hidden enemy statistics, enemy ability cooldowns, or raw ability cooldown timestamps. Only the local ultimate can include a remaining cooldown, which is expressed in seconds. A successful read, local sequence or wall clock is not a game heartbeat.
 
 ## Detail sections
 
@@ -35,9 +38,9 @@ Details schema 1 requires all five structural sections and the six distinct capa
 | structures | Up to 48 visible structure rows, own/enemy/unknown side, guardian/walker/base_guardian/patron/shrine/midboss, optional lane 0–8, standing/destroyed/unknown |
 | objectives | Nullable midboss, urn, rift, bridge_buffs; source game/schedule/unknown, optional presence, count 0–128, direct or estimated countdown 0–7200 |
 
-Direct timers use `source: "game"`. Bridge and Urn estimates use `source: "schedule"` while no pickup is known to be present. The Urn estimate starts at 10:00 and restarts at five minutes after an observed disappearance. Disappearance is a delivery proxy. Carry value is sent for a friendly carrier or a revealed enemy carrier, without a carrier ID. Rift contest details use the observed give-up window and known enable states. Top-level Mid-Boss and objective rows require normal mode. An active Mid-Boss can include paired current and maximum health and the match kill count.
+Direct timers use `source: "game"`. Bridge and Urn estimates use `source: "schedule"` while no pickup is known to be present. The Urn estimate starts at 10:00 and restarts at five minutes after an observed disappearance when the observations are at most three game seconds apart. Disappearance is a delivery proxy. Carry value is sent for a friendly carrier or a revealed enemy carrier, without a carrier ID. Rift contest details use the observed give-up window and known enable states. Top-level Mid-Boss and objective rows require normal mode. An active Mid-Boss can include paired current and maximum health and the match kill count.
 
-The optional `local_player` section holds respawn and ultimate timers, Rejuvenator and Rebirth flags, bonus counters, and active Bridge Buffs read from the local pawn. The Rejuvenator countdown is a `source: "derived"` object. It starts at the first observed false-to-true edge and follows the game clock for up to 180 seconds. When the collector attaches during an already active buff, only the flag is available. The optional `lobby_avg_rank` is the rounded average of the lobby's visible rank badges, repacked as tier × 10 + subrank. It requires a complete ranked roster. `street_brawl` is present only in Street Brawl mode.
+The optional `local_player` section holds respawn and ultimate timers, Rejuvenator and Rebirth flags, bonus counters, and active Bridge Buffs read from the local pawn. The Rejuvenator countdown is a `source: "derived"` object. It starts on an observed false-to-true edge with at most three game seconds between samples and follows the game clock for up to 180 seconds. When the collector attaches during an already active buff, only the flag is available. The optional `lobby_avg_rank` is the rounded average of the lobby's visible rank badges, repacked as tier × 10 + subrank. It requires a complete ranked roster. `street_brawl` is present only in Street Brawl mode.
 
 JSON Schema does not cover transport, HTTP status classification, encoded byte size, Unicode byte-length/trim/control rules, or authenticated ordering. The local Rust test oracle checks closed structure, semantic constraints and these byte/text rules. It is not server implementation or game-source proof.
 
