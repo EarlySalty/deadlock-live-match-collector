@@ -61,3 +61,11 @@ The release notes reflected the backend implementation, but the collector
 contract still listed an older public projection. The packaged guide also
 described schema 3 as unchanged. Align all those documents with the strict
 schema extension, public field allowlist, and session retry floor.
+
+## Smoke check
+
+The HTTP smoke check used the old top-level allowlist in both its assertion
+and its mock. The mock therefore passed while a current backend would fail
+the check. The backend router tests did not call this separate client probe.
+Match the public response contract in the probe, including nested objective
+and player boundaries, and verify rejection of leaks at both levels.
