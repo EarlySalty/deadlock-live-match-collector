@@ -48,3 +48,16 @@ objects in other sections and raw timestamps inside the local timer.
 The installer launches the existing EXE when its version is equal to the
 incoming file. Use 0.4.4 for the local package so users with 0.4.3 installed
 actually run this build. The release environment remains disabled.
+
+## Package recheck
+
+The wire test constructed extension values directly. That covered shape but
+skipped production reader rules for own and enemy scores, cooldowns, rank
+rounding, and visible carriers. Feed real reader types through mapping and
+the schema oracle, and test the friendly and revealed-carrier predicate
+directly.
+
+The release notes reflected the backend implementation, but the collector
+contract still listed an older public projection. The packaged guide also
+described schema 3 as unchanged. Align all those documents with the strict
+schema extension, public field allowlist, and session retry floor.

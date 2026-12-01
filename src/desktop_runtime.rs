@@ -746,6 +746,7 @@ mod tests {
                     "",
                 ),
                 ("429 Too Many Requests", throttled.as_str(), ""),
+                ("503 Service Unavailable", "Retry-After: 1\r\n", ""),
                 ("200 OK", "", "invalid"),
                 ("200 OK", "", valid.as_str()),
                 ("401 Unauthorized", "", ""),
@@ -773,6 +774,7 @@ mod tests {
         let ask = || request_session(&client, &endpoint, "synthetic-test-only");
         assert!(matches!(ask(), Ok(SessionReply::Wait(d)) if d == MAX_RETRY));
         assert!(matches!(ask(), Ok(SessionReply::Wait(d)) if d == server_retry));
+        assert!(matches!(ask(), Ok(SessionReply::Wait(d)) if d == BASE_RETRY));
         assert!(matches!(ask(), Ok(SessionReply::Wait(d)) if d == MAX_RETRY));
         assert!(
             matches!(ask(), Ok(SessionReply::Granted(g)) if g.writer_id == id && g.next_sequence == 2 && g.next_match_epoch == 2)

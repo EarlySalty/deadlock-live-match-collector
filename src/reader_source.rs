@@ -533,11 +533,7 @@ fn read_visible_modifiers(
                 .iter()
                 .filter(|m| m.disabled != Some(true))
                 .filter_map(|modifier| snapshot::read_urn_carry(reader, modifier))
-                .find(|carry| carry.revealed == Some(true) || row.team == local)
-                .map(|carry| UrnCarry {
-                    gold_value: nonnegative(carry.gold_value, limits::SOULS),
-                    revealed: carry.revealed,
-                });
+                .find_map(|carry| visible_urn_carry(carry, row.team == local));
         }
     }
     if game.extras.urn_carry.is_some() {
@@ -545,6 +541,13 @@ fn read_visible_modifiers(
             urn.present = Some(true);
         }
     }
+}
+
+fn visible_urn_carry(carry: snapshot::UrnCarry, friendly: bool) -> Option<UrnCarry> {
+    (friendly || carry.revealed == Some(true)).then(|| UrnCarry {
+        gold_value: nonnegative(carry.gold_value, limits::SOULS),
+        revealed: carry.revealed,
+    })
 }
 
 fn active_bridge_buffs(modifiers: &[snapshot::Modifier], now: f32) -> Vec<ActiveBridgeBuff> {
@@ -827,6 +830,108 @@ pub(crate) mod tests {
         map(Some(s), &Names)
             .expect("mapping succeeds")
             .expect("sample present")
+    }
+
+    #[test]
+    fn reader_maps_normal_match_extensions_to_valid_wire_data() {
+        let local = Side::SAPPHIRE;
+        let mut s = live(local.0);
+        s.players[0].packed_rank = Some(16);
+        s.players[1].packed_rank = Some(21);
+        s.players[0].is_alive = Some(false);
+        s.players[0].respawn_time = Some(417.1);
+        s.players[0].ultimate_trained = Some(true);
+        s.players[0].ultimate_cooldown_end = Some(430.0);
+        s.midboss_kills = Some(2);
+        s.timers.midboss = Some(timers::ObjectiveTimer {
+            present: Some(true),
+            count: Some(1),
+            next_spawn_in: None,
+            source: timers::TimerSource::Game,
+        });
+        s.timers.midboss_state = timers::MidbossState {
+            health: Some(4500),
+            max_health: Some(8000),
+        };
+        s.timers.rift = s.timers.midboss.clone();
+        s.timers.rift_state = timers::RiftState {
+            scoring_team: Some(Side::AMBER),
+            give_up_at: Some(460.0),
+            amber_gold: Some(4200),
+            sapphire_gold: Some(1700),
+            cash_in_enable_state: Some(2),
+            ..Default::default()
+        };
+
+        let game = mapped(&s);
+        let observation = crate::telemetry::observation(&game).expect("eligible observation");
+        let packet = crate::telemetry::Payload::new(uuid::Uuid::new_v4(), 1, 1, observation);
+        let bytes = serde_json::to_vec(&packet).unwrap();
+        assert_eq!(crate::model_wire_tests::contract::body_status(&bytes), 204);
+        let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(wire["midboss"]["health"], 4500);
+        assert_eq!(wire["midboss"]["midboss_kills"], 2);
+        assert_eq!(wire["lobby_avg_rank"], 21);
+        assert_eq!(wire["local_player"]["respawn_in_seconds"], 18);
+        assert_eq!(
+            wire["local_player"]["ultimate"],
+            serde_json::json!({
+                "trained":true, "ready":false, "cooldown_in_seconds":30
+            })
+        );
+        assert_eq!(
+            wire["details"]["objectives"]["rift"]["contest"],
+            serde_json::json!({
+                "scoring_team":"enemy", "give_up_in_seconds":60,
+                "own_gold":1700, "enemy_gold":4200, "enable_state":"live"
+            })
+        );
+
+        s.players[0].is_alive = Some(true);
+        s.players[0].ultimate_cooldown_end = Some(400.0);
+        s.players[1].is_bot = true;
+        let game = mapped(&s);
+        let player = game.extras.local_player.unwrap();
+        assert!(game.extras.lobby_avg_rank.is_none());
+        assert_eq!(player.respawn_in_seconds, None);
+        assert_eq!(player.ultimate.unwrap().ready, Some(true));
+
+        s.game_mode = Some(deadlock_reader::GameMode::StreetBrawl);
+        s.street_brawl = Some(snapshot::StreetBrawl {
+            round: Some(3),
+            amber_score: Some(2),
+            sapphire_score: Some(1),
+            last_buy_countdown: Some(8),
+            ..Default::default()
+        });
+        let game = mapped(&s);
+        assert!(game.extras.midboss_health.is_none());
+        assert_eq!(
+            game.extras.street_brawl,
+            Some(StreetBrawl {
+                round: Some(3),
+                own_score: Some(1),
+                enemy_score: Some(2),
+                buy_countdown: Some(8),
+            })
+        );
+    }
+
+    #[test]
+    fn only_friendly_or_revealed_urn_carries_are_sent() {
+        for revealed in [None, Some(false), Some(true)] {
+            let carry = snapshot::UrnCarry {
+                gold_value: Some(3200),
+                revealed,
+            };
+            let friendly = visible_urn_carry(carry, true).unwrap();
+            assert_eq!(friendly.gold_value, Some(3200));
+            assert_eq!(friendly.revealed, revealed);
+            assert_eq!(
+                visible_urn_carry(carry, false),
+                (revealed == Some(true)).then_some(friendly)
+            );
+        }
     }
 
     #[test]
