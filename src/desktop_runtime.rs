@@ -170,6 +170,14 @@ impl Runtime {
         self.fatal = None;
         self.next = Instant::now();
     }
+    pub(crate) fn poll_delay(&self, now: Instant) -> Duration {
+        if self.pid.is_some() && self.token.is_some() && self.fatal.is_none() {
+            IDLE.min(self.next.saturating_duration_since(now))
+        } else {
+            IDLE
+        }
+    }
+
     pub(crate) fn tick(
         &mut self,
         pid: Result<Option<u32>, ()>,
@@ -250,6 +258,7 @@ impl Runtime {
         let (status, hint) = match observed {
             Ok(_) if !self.leased => {
                 if now < self.session_next {
+                    self.next = self.session_next;
                     return self.show(
                         Phase::InMatch,
                         "Warte auf sichere Server-Sitzung; kein Upload.",
@@ -425,7 +434,7 @@ fn request_session(
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| retry_after(v, SystemTime::now()))
                 .unwrap_or(MAX_RETRY);
-            Ok(SessionReply::Wait(hint.max(PERIOD)))
+            Ok(SessionReply::Wait(hint.max(BASE_RETRY)))
         }
         _ => wait(),
     }
@@ -579,7 +588,7 @@ mod tests {
         assert!(r.tick(Ok(None), now, || panic!()).contains("geschlossen"));
         r.tick(Ok(Some(10)), now, open);
         assert_eq!(polls.get(), 1);
-        r.tick(Ok(Some(10)), now + IDLE, || panic!());
+        r.tick(Ok(Some(10)), now + PERIOD / 2, || panic!());
         assert_eq!(polls.get(), 1);
         r.tick(Ok(Some(11)), now + IDLE, open);
         assert_eq!(drops.get(), 1);
@@ -726,7 +735,7 @@ mod tests {
             listener.local_addr().unwrap()
         );
         let id = uuid::Uuid::new_v4();
-        let server_retry = PERIOD * 2;
+        let server_retry = BASE_RETRY * 2;
         let server = thread::spawn(move || {
             let valid = format!(r#"{{"writer_id":"{id}","next_sequence":2,"next_match_epoch":2}}"#);
             let throttled = format!("Retry-After: {}\r\n", server_retry.as_secs());
@@ -737,6 +746,7 @@ mod tests {
                     "",
                 ),
                 ("429 Too Many Requests", throttled.as_str(), ""),
+                ("503 Service Unavailable", "Retry-After: 1\r\n", ""),
                 ("200 OK", "", "invalid"),
                 ("200 OK", "", valid.as_str()),
                 ("401 Unauthorized", "", ""),
@@ -764,6 +774,7 @@ mod tests {
         let ask = || request_session(&client, &endpoint, "synthetic-test-only");
         assert!(matches!(ask(), Ok(SessionReply::Wait(d)) if d == MAX_RETRY));
         assert!(matches!(ask(), Ok(SessionReply::Wait(d)) if d == server_retry));
+        assert!(matches!(ask(), Ok(SessionReply::Wait(d)) if d == BASE_RETRY));
         assert!(matches!(ask(), Ok(SessionReply::Wait(d)) if d == MAX_RETRY));
         assert!(
             matches!(ask(), Ok(SessionReply::Granted(g)) if g.writer_id == id && g.next_sequence == 2 && g.next_match_epoch == 2)
@@ -811,6 +822,9 @@ mod tests {
             |_, _| panic!(),
             |_, _, _| panic!(),
         );
+        assert_eq!(r.poll_delay(now + IDLE * 2), IDLE);
+        assert_eq!(r.poll_delay(retry - PERIOD), PERIOD);
+        assert_eq!(r.next, retry);
         r.tick_with_session(
             Ok(None),
             retry,
@@ -930,7 +944,7 @@ mod tests {
         assert!(r
             .tick_with(
                 Ok(Some(1)),
-                now + PERIOD * 2,
+                now + BASE_RETRY * 2,
                 || panic!(),
                 |_, _, payload| {
                     let p = serde_json::to_value(payload).unwrap();
@@ -946,7 +960,7 @@ mod tests {
         assert!(r
             .tick_with(
                 Ok(Some(1)),
-                now + PERIOD * 3,
+                now + BASE_RETRY * 2 + PERIOD,
                 || panic!(),
                 |_, _, _| Err(SendError::Fatal(FatalUpload::KeyRejected))
             )
@@ -954,7 +968,7 @@ mod tests {
         assert_eq!(r.phase, Phase::Stopped);
         r.tick_with(
             Ok(Some(1)),
-            now + PERIOD * 5,
+            now + BASE_RETRY * 2 + PERIOD * 3,
             || panic!(),
             |_, _, _| panic!(),
         );
@@ -962,7 +976,7 @@ mod tests {
         assert!(r.fatal.is_none());
         r.tick_with(
             Ok(None),
-            now + PERIOD * 5 + IDLE,
+            now + BASE_RETRY * 2 + PERIOD * 3 + IDLE,
             || panic!(),
             |_, _, _| panic!(),
         );

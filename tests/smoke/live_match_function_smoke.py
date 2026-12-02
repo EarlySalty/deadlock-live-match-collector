@@ -63,6 +63,51 @@ def obj(data):
     return result
 
 
+def midboss_projection(body):
+    midboss = {key: value for key, value in body["midboss"].items() if value is not None}
+    midboss.setdefault("next_spawn_in_seconds", None)
+    return midboss
+
+
+def check_public_fields(public, body):
+    fields = {"status", "hero", "game_seconds", "paused", "midboss", "received_at",
+              "team_souls", "enemy_souls", "objectives"}
+    player = body.get("local_player")
+    if player is not None:
+        fields.add("local_player")
+    require(set(public) == fields, "Unexpected public field or missing projection")
+    require(public["status"] == "live", "Public projection not live")
+    for field in ("hero", "game_seconds", "paused", "team_souls", "enemy_souls"):
+        require(public[field] == body[field], "Public projection differs: " + field)
+    require(public["midboss"] == midboss_projection(body), "Public projection differs: midboss")
+
+    objectives = public["objectives"]
+    require(isinstance(objectives, dict) and set(objectives) == {"urn", "rift", "bridge_buffs"},
+            "Unexpected public objective fields")
+    for name, allowed in (
+        ("urn", {"source", "present", "next_spawn_in_seconds", "estimated_spawn_in_seconds", "carry"}),
+        ("rift", {"source", "present", "next_spawn_in_seconds", "contest"}),
+        ("bridge_buffs", {"source", "estimated_spawn_in_seconds"}),
+    ):
+        value = objectives[name]
+        require(value is None or (isinstance(value, dict) and set(value) <= allowed),
+                "Unexpected public " + name + " field")
+    for name, field, allowed in (
+        ("urn", "carry", {"gold_value", "revealed"}),
+        ("rift", "contest", {"scoring_team", "give_up_in_seconds", "own_gold", "enemy_gold", "enable_state"}),
+    ):
+        value = (objectives[name] or {}).get(field)
+        require(value is None or (isinstance(value, dict) and set(value) == allowed),
+                "Unexpected public " + field + " field")
+
+    if player is not None:
+        ultimate = player.get("ultimate")
+        expected = {field: player.get(field) for field in
+                    ("respawn_in_seconds", "has_rejuvenator", "rejuvenator_remaining_seconds")}
+        expected["ultimate"] = None if ultimate is None else {"ready": ultimate.get("ready")}
+        require(public["local_player"] == expected, "Unexpected public local player field or value")
+
+
 def check(port, body, key, cookie, channel, envelope="", delay=1.1):
     encoded = validate(body)
     require(re.fullmatch(r"dlm_[0-9a-fA-F]{64}", key) is not None, "Invalid test key shape")
@@ -81,16 +126,14 @@ def check(port, body, key, cookie, channel, envelope="", delay=1.1):
     if envelope:
         snapshot = snapshot.get(envelope)
         require(isinstance(snapshot, dict), "Missing configured snapshot envelope")
-    for field in SUMMARY + ("details",):
-        require(field in snapshot and snapshot[field] == body[field], "Authorized output differs: " + field)
+    compare = SUMMARY + ("details", "local_player", "lobby_avg_rank", "street_brawl")
+    for field in compare:
+        if field in body:
+            expected = midboss_projection(body) if field == "midboss" else body[field]
+            require(snapshot.get(field) == expected, "Authorized output differs: " + field)
     status, data = request(port, "GET", PUBLIC + "?" + urlencode({"streamer": channel}))
     require(status == 200, "Public read must return 200")
-    public = obj(data)
-    require(set(public) <= {"status", "hero", "game_seconds", "paused", "midboss", "received_at"},
-            "Unexpected public field")
-    require(public.get("status") == "live", "Public projection not live")
-    for field in ("hero", "game_seconds", "paused", "midboss"):
-        require(public.get(field) == body[field], "Public projection differs: " + field)
+    check_public_fields(obj(data), body)
     time.sleep(delay)
     status, _ = request(port, "POST", UPLOAD, encoded, auth)
     require(status == 409, "Accepted sequence replay must return 409")
@@ -106,7 +149,15 @@ class SmokeTests(unittest.TestCase):
                        details=dict(schema_version=1, scoreboard=[{"side": "own"}],
                                     teams=[{"side": "own"}], own_loadout={"items": [1]},
                                     structures=[{"kind": "guardian"}], objectives={"midboss": {"present": True}}))
-        state = {"uploaded": False, "leak": False}
+        payload["midboss"]["next_spawn_in_seconds"] = None
+        payload["local_player"] = {
+            "respawn_in_seconds": 18,
+            "ultimate": {"trained": True, "ready": False, "cooldown_in_seconds": 25},
+            "has_rejuvenator": True,
+            "rejuvenator_remaining_seconds": {"source": "derived", "seconds": 95},
+            "bonus_counters": {"abilities": [{"id": 123, "value": 2}], "modifiers": []},
+        }
+        state = {"uploaded": False, "leak": None}
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -135,10 +186,26 @@ class SmokeTests(unittest.TestCase):
                     else:
                         self.send(200, {"snapshot": payload})
                 else:
-                    value = {k: payload[k] for k in ("hero", "game_seconds", "paused", "midboss")}
+                    value = {k: payload[k] for k in ("hero", "game_seconds", "paused", "midboss",
+                                                     "team_souls", "enemy_souls")}
                     value["status"] = "live"
-                    if state["leak"]:
+                    value["received_at"] = "2026-12-01T10:00:00Z"
+                    value["objectives"] = {"urn": {"source": "game", "present": True,
+                                                    "next_spawn_in_seconds": None,
+                                                    "carry": {"gold_value": 3200, "revealed": True}},
+                                           "rift": None, "bridge_buffs": None}
+                    value["local_player"] = {
+                        "respawn_in_seconds": 18,
+                        "ultimate": {"ready": False},
+                        "has_rejuvenator": True,
+                        "rejuvenator_remaining_seconds": {"source": "derived", "seconds": 95},
+                    }
+                    if state["leak"] == "details":
                         value["details"] = payload["details"]
+                    elif state["leak"] == "cooldown":
+                        value["local_player"]["ultimate"]["cooldown_in_seconds"] = 25
+                    elif state["leak"] == "carry":
+                        value["objectives"]["urn"]["carry"]["position"] = [1, 2, 3]
                     self.send(200, value)
 
         server = HTTPServer(("127.0.0.1", 0), Handler)
@@ -147,10 +214,12 @@ class SmokeTests(unittest.TestCase):
         try:
             self.assertGreater(check(server.server_port, payload, "dlm_" + "a" * 64,
                                      "test=synthetic", "test_channel", "snapshot", 0), 0)
-            state.update(uploaded=False, leak=True)
-            with self.assertRaisesRegex(Failure, "Unexpected public field"):
-                check(server.server_port, payload, "dlm_" + "a" * 64,
-                      "test=synthetic", "test_channel", "snapshot", 0)
+            for leak in ("details", "cooldown", "carry"):
+                with self.subTest(leak=leak):
+                    state.update(uploaded=False, leak=leak)
+                    with self.assertRaisesRegex(Failure, "Unexpected public"):
+                        check(server.server_port, payload, "dlm_" + "a" * 64,
+                              "test=synthetic", "test_channel", "snapshot", 0)
             with self.assertRaises(Failure):
                 validate({"schema_version": 2})
         finally:

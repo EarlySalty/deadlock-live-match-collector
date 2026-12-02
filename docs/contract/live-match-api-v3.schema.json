@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Live match upload schema 3 (full function-test snapshot)",
+  "title": "Live match upload schema 3",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -117,6 +117,101 @@
           "$ref": "#/$defs/details"
         }
       ]
+    },
+    "local_player": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/local_player"
+        }
+      ]
+    },
+    "lobby_avg_rank": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "enum": [
+        null,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        41,
+        42,
+        43,
+        44,
+        45,
+        46,
+        51,
+        52,
+        53,
+        54,
+        55,
+        56,
+        61,
+        62,
+        63,
+        64,
+        65,
+        66,
+        71,
+        72,
+        73,
+        74,
+        75,
+        76,
+        81,
+        82,
+        83,
+        84,
+        85,
+        86,
+        91,
+        92,
+        93,
+        94,
+        95,
+        96,
+        101,
+        102,
+        103,
+        104,
+        105,
+        106,
+        111,
+        112,
+        113,
+        114,
+        115,
+        116
+      ]
+    },
+    "street_brawl": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/street_brawl"
+        }
+      ]
     }
   },
   "allOf": [
@@ -160,6 +255,73 @@
           }
         }
       }
+    },
+    {
+      "if": {
+        "not": {
+          "required": [
+            "game_mode"
+          ],
+          "properties": {
+            "game_mode": {
+              "const": "normal"
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lobby_avg_rank": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "not": {
+          "required": [
+            "game_mode"
+          ],
+          "properties": {
+            "game_mode": {
+              "const": "street_brawl"
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "street_brawl": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "not": {
+          "required": [
+            "game_mode"
+          ],
+          "properties": {
+            "game_mode": {
+              "const": "normal"
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "local_player": {
+            "properties": {
+              "active_bridge_buffs": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      }
     }
   ],
   "$defs": {
@@ -185,6 +347,30 @@
           ],
           "minimum": 0,
           "maximum": 7200
+        },
+        "health": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "max_health": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 1000000
+        },
+        "midboss_kills": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1000
         }
       },
       "allOf": [
@@ -206,8 +392,77 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "not": {
+              "required": [
+                "present"
+              ],
+              "properties": {
+                "present": {
+                  "const": true
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "health": {
+                "type": "null"
+              },
+              "max_health": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "health"
+            ],
+            "properties": {
+              "health": {
+                "type": "integer"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "max_health"
+            ],
+            "properties": {
+              "max_health": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "max_health"
+            ],
+            "properties": {
+              "max_health": {
+                "type": "integer"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "health"
+            ],
+            "properties": {
+              "health": {
+                "type": "integer"
+              }
+            }
+          }
         }
-      ]
+      ],
+      "description": "When present, health and max_health are a pair. Ingest additionally requires health <= max_health."
     },
     "scoreboard": {
       "type": "object",
@@ -1014,7 +1269,7 @@
               "type": "null"
             },
             {
-              "$ref": "#/$defs/objective_no_estimate"
+              "$ref": "#/$defs/urn"
             }
           ]
         },
@@ -1024,7 +1279,7 @@
               "type": "null"
             },
             {
-              "$ref": "#/$defs/objective_no_estimate"
+              "$ref": "#/$defs/rift"
             }
           ]
         },
@@ -1170,6 +1425,829 @@
         },
         "next_match_epoch": {
           "const": 2
+        }
+      }
+    },
+    "urn_carry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "gold_value": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1000000000
+        },
+        "revealed": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "rift_contest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "scoring_team": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "own",
+            "enemy",
+            null
+          ]
+        },
+        "give_up_in_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 600
+        },
+        "own_gold": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1000000000
+        },
+        "enemy_gold": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1000000000
+        },
+        "enable_state": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "pending",
+            "live",
+            null
+          ]
+        }
+      }
+    },
+    "urn": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source"
+      ],
+      "properties": {
+        "present": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 128
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "game",
+            "schedule",
+            "unknown"
+          ]
+        },
+        "next_spawn_in_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 7200
+        },
+        "estimated_spawn_in_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 7200
+        },
+        "carry": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/urn_carry"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "present"
+            ],
+            "properties": {
+              "present": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "next_spawn_in_seconds": {
+                "type": "null"
+              },
+              "estimated_spawn_in_seconds": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "source"
+            ],
+            "properties": {
+              "source": {
+                "const": "game"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "estimated_spawn_in_seconds": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "source"
+            ],
+            "properties": {
+              "source": {
+                "const": "schedule"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "next_spawn_in_seconds": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "source"
+            ],
+            "properties": {
+              "source": {
+                "const": "unknown"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "next_spawn_in_seconds": {
+                "type": "null"
+              },
+              "estimated_spawn_in_seconds": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "not": {
+              "required": [
+                "present"
+              ],
+              "properties": {
+                "present": {
+                  "const": true
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "carry": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "not": {
+              "required": [
+                "source"
+              ],
+              "properties": {
+                "source": {
+                  "const": "game"
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "carry": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "not": {
+              "required": [
+                "present"
+              ],
+              "properties": {
+                "present": {
+                  "const": false
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "estimated_spawn_in_seconds": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "rift": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source"
+      ],
+      "properties": {
+        "present": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 128
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "game",
+            "schedule",
+            "unknown"
+          ]
+        },
+        "next_spawn_in_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 7200
+        },
+        "estimated_spawn_in_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 7200
+        },
+        "contest": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/rift_contest"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "present"
+            ],
+            "properties": {
+              "present": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "next_spawn_in_seconds": {
+                "type": "null"
+              },
+              "estimated_spawn_in_seconds": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "source"
+            ],
+            "properties": {
+              "source": {
+                "const": "game"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "estimated_spawn_in_seconds": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "source"
+            ],
+            "properties": {
+              "source": {
+                "const": "schedule"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "next_spawn_in_seconds": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "source"
+            ],
+            "properties": {
+              "source": {
+                "const": "unknown"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "next_spawn_in_seconds": {
+                "type": "null"
+              },
+              "estimated_spawn_in_seconds": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "estimated_spawn_in_seconds": {
+              "type": "null"
+            }
+          }
+        },
+        {
+          "if": {
+            "not": {
+              "required": [
+                "source"
+              ],
+              "properties": {
+                "source": {
+                  "const": "game"
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "contest": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ultimate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "trained"
+      ],
+      "properties": {
+        "trained": {
+          "type": "boolean"
+        },
+        "ready": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "cooldown_in_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 7200
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "trained"
+            ],
+            "properties": {
+              "trained": {
+                "const": false
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "ready"
+            ],
+            "properties": {
+              "ready": {
+                "const": false
+              },
+              "cooldown_in_seconds": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "allOf": [
+              {
+                "required": [
+                  "trained"
+                ],
+                "properties": {
+                  "trained": {
+                    "const": true
+                  }
+                }
+              },
+              {
+                "required": [
+                  "cooldown_in_seconds"
+                ],
+                "properties": {
+                  "cooldown_in_seconds": {
+                    "const": 0
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "required": [
+              "ready"
+            ],
+            "properties": {
+              "ready": {
+                "const": true
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "allOf": [
+              {
+                "required": [
+                  "trained"
+                ],
+                "properties": {
+                  "trained": {
+                    "const": true
+                  }
+                }
+              },
+              {
+                "required": [
+                  "cooldown_in_seconds"
+                ],
+                "properties": {
+                  "cooldown_in_seconds": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "required": [
+              "ready"
+            ],
+            "properties": {
+              "ready": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "allOf": [
+              {
+                "required": [
+                  "trained"
+                ],
+                "properties": {
+                  "trained": {
+                    "const": true
+                  }
+                }
+              },
+              {
+                "not": {
+                  "required": [
+                    "cooldown_in_seconds"
+                  ],
+                  "properties": {
+                    "cooldown_in_seconds": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "ready": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "derived_timer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "seconds"
+      ],
+      "properties": {
+        "source": {
+          "const": "derived"
+        },
+        "seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 180
+        }
+      }
+    },
+    "bonus_counter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "value"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "value": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        }
+      }
+    },
+    "bonus_counters": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "abilities",
+        "modifiers"
+      ],
+      "properties": {
+        "abilities": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/bonus_counter"
+          }
+        },
+        "modifiers": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/bonus_counter"
+          }
+        }
+      }
+    },
+    "bridge_buff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "remaining_seconds"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "spirit",
+            "gun",
+            "movement",
+            "survival"
+          ]
+        },
+        "remaining_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 7200
+        }
+      }
+    },
+    "local_player": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "respawn_in_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 7200
+        },
+        "ultimate": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/ultimate"
+            }
+          ]
+        },
+        "has_rejuvenator": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "has_rebirth": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "rejuvenator_remaining_seconds": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/derived_timer"
+            }
+          ]
+        },
+        "bonus_counters": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/bonus_counters"
+            }
+          ]
+        },
+        "active_bridge_buffs": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/bridge_buff"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "not": {
+              "required": [
+                "has_rejuvenator"
+              ],
+              "properties": {
+                "has_rejuvenator": {
+                  "const": true
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "rejuvenator_remaining_seconds": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "street_brawl": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "round": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "own_score": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "enemy_score": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1000
+        },
+        "buy_countdown": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 7200
         }
       }
     }

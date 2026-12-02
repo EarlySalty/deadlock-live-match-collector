@@ -20,8 +20,11 @@ HTTPS POST /twitch/api/v3/live-match, Content-Type application/json, Authorizati
 | paused | Optional nullable boolean |
 | midboss | Optional nullable game-observed normal-mode state; present boolean, source game, optional nullable countdown 0–7200; no countdown while present |
 | details | Optional nullable full details object, schema_version=1 |
+| local_player | Optional local respawn, ultimate, Rejuvenator, Rebirth, bonus counters and held Bridge Buffs |
+| lobby_avg_rank | Optional packed rank average for a complete ranked roster |
+| street_brawl | Optional round, side-relative scores, and buy countdown for Street Brawl |
 
-Keep real match IDs volatile and local. Unavailable statistics are omitted or null, never invented zeros. Skip ineligible, spectator, drifted or uncertain local-player/clock samples. Do not send names, Steam/account IDs, raw match IDs, addresses, raw memory, positions, hidden enemy statistics or ability cooldowns. A successful read, local sequence or wall clock is not a game heartbeat.
+Keep real match IDs volatile and local. Unavailable statistics are omitted or null, never invented zeros. Skip ineligible, spectator, drifted or uncertain local-player/clock samples. Do not send names, Steam/account IDs, raw match IDs, addresses, raw memory, positions, hidden enemy statistics, enemy ability cooldowns, or raw ability cooldown timestamps. Only the local ultimate can include a remaining cooldown, which is expressed in seconds. A successful read, local sequence or wall clock is not a game heartbeat.
 
 ## Detail sections
 
@@ -35,7 +38,9 @@ Details schema 1 requires all five structural sections and the six distinct capa
 | structures | Up to 48 visible structure rows, own/enemy/unknown side, guardian/walker/base_guardian/patron/shrine/midboss, optional lane 0–8, standing/destroyed/unknown |
 | objectives | Nullable midboss, urn, rift, bridge_buffs; source game/schedule/unknown, optional presence, count 0–128, direct or estimated countdown 0–7200 |
 
-Direct timer requires source=game; estimate requires source=schedule and is allowed only for bridge_buffs; neither when present=true. Unknown source has no timer. Top-level Mid-Boss and nonnull objective rows require normal mode. No guessed urn/rift/Mid-Boss timing. Urn presence is the pickup entity on the entity list and Rift presence is a running contest (live give-up window and a scoring playing team); both use source=game without a timer. The cash-in entity count alone is not reported as a running rift. IDs are positive u32, general stats max 1e9, level max 1000. Signed health -1–1000000, max health 0–1000000. A team with incomplete observations may have null totals and complete=false.
+Direct timers use `source: "game"`. Bridge and Urn estimates use `source: "schedule"` while no pickup is known to be present. The Urn estimate starts at 10:00 and restarts at five minutes after an observed disappearance when the observations are at most three game seconds apart. Disappearance is a delivery proxy. An unseen pickup or lost carrier visibility can produce the same transition. Carry value is sent for a friendly carrier or a revealed enemy carrier, without a carrier ID. Rift contest details use the observed give-up window and known enable states. Top-level Mid-Boss and objective rows require normal mode. An active Mid-Boss can include paired current and maximum health and the match kill count.
+
+The optional `local_player` section holds respawn and ultimate timers, Rejuvenator and Rebirth flags, bonus counters, and active Bridge Buffs read from the local pawn. The Rejuvenator countdown is a `source: "derived"` object. It starts on an observed false-to-true edge with at most three game seconds between samples and follows the game clock for up to 180 seconds. When the collector attaches during an already active buff, only the flag is available. The optional `lobby_avg_rank` is the rounded average of the lobby's visible rank badges, repacked as tier × 10 + subrank. It requires a complete ranked roster. `street_brawl` is present only in Street Brawl mode.
 
 JSON Schema does not cover transport, HTTP status classification, encoded byte size, Unicode byte-length/trim/control rules, or authenticated ordering. The local Rust test oracle checks closed structure, semantic constraints and these byte/text rules. It is not server implementation or game-source proof.
 
@@ -72,12 +77,14 @@ HTTPS POST {endpoint}/session (`/twitch/api/v3/live-match/session`), same Bearer
 | 409 with exactly one `Live-Match-Conflict: writer-busy` | Another writer is active; wait (`Retry-After: 60`) and ask again without rotating the key. Any other 409 is a fatal session conflict. |
 | 401 | Key rejected; fatal |
 | 410 | Obsolete API; fatal |
-| 429, 503 | Wait for `Retry-After`, at least the upload period |
+| 429, 503 | Wait for `Retry-After`, at least 3 seconds |
 | other | Wait and ask again |
 
 ## Consumer and privacy boundary
 
-Public GET /twitch/api/v2/public/live-match?streamer=... remains the existing allowlist: status, hero, game_seconds, paused, midboss and received_at; no full detail publication. Anyone with channel name can query this projection, which may be correlated with public game/stream data. Authenticated own-channel GET /twitch/api/v3/streamer/live-match-details provides full detail data only to an authorized partner session. Authorized in-process bot consumer reads channel-scoped snapshots. Private status GET /twitch/api/v3/streamer/live-match-status and existing own-channel key management remain. Verify actual router, consumer, no-store, scope, rotation, expiry, restart and nonpersisted payloads in an isolated backend test.
+Public GET /twitch/api/v2/public/live-match?streamer=... returns match status, hero, game time, pause state, snapshot timestamp, Mid-Boss, team Soul totals and the objective rows. The new objective values are Mid-Boss health and kills, Rift contest, and visible Urn carry or an estimated spawn. Bridge pickup timing remains an estimate. The public local player group includes respawn, ultimate readiness, and Rejuvenator status and timing. Anyone with the channel name can read those values.
+
+Authenticated own-channel GET /twitch/api/v3/streamer/live-match-details and the authorized channel-scoped bot consumer can read the full extension, including remaining ultimate cooldown, Rebirth, bonus counters, active Bridge Buffs, lobby average rank, and Street Brawl. Private status and key management keep their existing routes. Verify router scope, no-store, rotation, expiry, restart, and RAM-only payloads in an isolated backend test.
 
 ## Test evidence required
 

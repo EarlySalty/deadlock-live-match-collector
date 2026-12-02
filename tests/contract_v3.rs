@@ -230,6 +230,26 @@ fn forbidden_identifiers_and_hidden_fields_are_rejected_at_every_depth() {
 }
 
 #[test]
+fn ultimate_cooldowns_allow_only_local_remaining_seconds() {
+    let mut full = fixture("full-original-fields");
+    let timer = json!({"trained": true, "ready": false, "cooldown_in_seconds": 19});
+    full["local_player"] = json!({"ultimate": timer});
+    assert_eq!(status(&full), 204);
+    let mut enemy = full.clone();
+    enemy["details"]["scoreboard"][6]["ultimate"] = timer;
+    assert_eq!(status(&enemy), 422);
+    for field in [
+        "cooldown_end",
+        "ultimate_cooldown_end",
+        "ultimate_cooldown_start",
+    ] {
+        let mut raw = full.clone();
+        raw["local_player"]["ultimate"][field] = json!(1000);
+        assert_eq!(status(&raw), 422);
+    }
+}
+
+#[test]
 fn missing_values_are_not_fabricated_and_invalid_ranges_are_rejected() {
     let mut value = fixture("unknown-summary-and-detail");
     assert_eq!(status(&value), 204);
