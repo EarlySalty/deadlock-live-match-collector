@@ -39,13 +39,30 @@ jobs:
       RELEASE_AUTO_PREVIEW: ${{ vars.RELEASE_AUTO_PREVIEW }}
       CLAMAV_IMAGE: ${{ vars.RELEASE_CLAMAV_IMAGE }}
     steps:
+      - name: Check Windows release approval
+        id: approval
+        env:
+          RELEASE_SECURITY_APPROVED: ${{ vars.RELEASE_SECURITY_APPROVED }}
+        run: |
+          set -euo pipefail
+          if [[ "$RELEASE_SECURITY_APPROVED" == false && "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            printf 'Windows release skipped because security approval is on hold.\n' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [[ "$RELEASE_SECURITY_APPROVED" != true ]]; then
+            printf '::error::Windows release requires RELEASE_SECURITY_APPROVED=true.\n'
+            exit 1
+          fi
+          printf 'approved=true\n' >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: steps.approval.outputs.approved == 'true'
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
       - name: Resolve package version
         id: version
+        if: steps.approval.outputs.approved == 'true'
         run: |
           set -euo pipefail
           tag=$(python3 packaging/release_policy.py --tag)
@@ -53,6 +70,7 @@ jobs:
           printf 'version=%s\n' "${tag#v}" >> "$GITHUB_OUTPUT"
       - name: Authorize trusted main and exact successful CI
         id: scope
+        if: steps.approval.outputs.approved == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_SECURITY_APPROVED: ${{ vars.RELEASE_SECURITY_APPROVED }}
