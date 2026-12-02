@@ -44,8 +44,14 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
+      - name: Check Windows release approval
+        id: approval
+        env:
+          RELEASE_SECURITY_APPROVED: ${{ vars.RELEASE_SECURITY_APPROVED }}
+        run: bash packaging/release-approval.sh
       - name: Resolve package version
         id: version
+        if: steps.approval.outputs.approved == 'true'
         run: |
           set -euo pipefail
           tag=$(python3 packaging/release_policy.py --tag)
@@ -53,6 +59,7 @@ jobs:
           printf 'version=%s\n' "${tag#v}" >> "$GITHUB_OUTPUT"
       - name: Authorize trusted main and exact successful CI
         id: scope
+        if: steps.approval.outputs.approved == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_SECURITY_APPROVED: ${{ vars.RELEASE_SECURITY_APPROVED }}
