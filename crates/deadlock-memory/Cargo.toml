@@ -20,7 +20,7 @@ memchr.workspace = true
 serde = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies.windows-sys]
-version = "0.59"
+version = "0.61"
 features = [
     "Win32_Foundation",
     "Win32_System_Threading",
